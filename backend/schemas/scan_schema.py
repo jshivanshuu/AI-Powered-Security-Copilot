@@ -1,0 +1,32 @@
+from datetime import datetime
+
+from pydantic import BaseModel, ConfigDict
+
+from database.models import ScanStatus
+
+
+class ScanCreate(BaseModel):
+    auto_explain: bool = False
+
+
+class ScanOut(BaseModel):
+    model_config = ConfigDict(from_attributes=True)
+
+    id: str
+    project_id: str
+    status: ScanStatus
+    security_score: float | None
+    risk_level: str | None
+    files_scanned: int
+    error_message: str | None
+    started_at: datetime
+    completed_at: datetime | None
+
+
+class ScanSummary(BaseModel):
+    total: int
+    critical: int
+    high: int
+    medium: int
+    low: int
+    info: int

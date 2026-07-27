@@ -1,0 +1,103 @@
+import enum
+import uuid
+from datetime import datetime
+
+from sqlalchemy import DateTime, Enum, Float, ForeignKey, Integer, String, Text
+from sqlalchemy.orm import Mapped, mapped_column, relationship
+
+from database.db import Base
+
+
+def _uuid() -> str:
+    return str(uuid.uuid4())
+
+
+class SourceType(str, enum.Enum):
+    UPLOAD = "upload"
+    GITHUB = "github"
+
+
+class ScanStatus(str, enum.Enum):
+    PENDING = "pending"
+    RUNNING = "running"
+    COMPLETED = "completed"
+    FAILED = "failed"
+
+
+class Severity(str, enum.Enum):
+    CRITICAL = "critical"
+    HIGH = "high"
+    MEDIUM = "medium"
+    LOW = "low"
+    INFO = "info"
+
+
+class Project(Base):
+    __tablename__ = "projects"
+
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=_uuid)
+    name: Mapped[str] = mapped_column(String(255), nullable=False)
+    description: Mapped[str | None] = mapped_column(Text, nullable=True)
+    source_type: Mapped[SourceType] = mapped_column(Enum(SourceType), nullable=False)
+    repo_url: Mapped[str | None] = mapped_column(String(1024), nullable=True)
+    source_path: Mapped[str | None] = mapped_column(String(1024), nullable=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime, default=datetime.utcnow)
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime, default=datetime.utcnow, onupdate=datetime.utcnow
+    )
+
+    scans: Mapped[list["Scan"]] = relationship(
+        back_populates="project", cascade="all, delete-orphan"
+    )
+
+
+class Scan(Base):
+    __tablename__ = "scans"
+
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=_uuid)
+    project_id: Mapped[str] = mapped_column(
+        String(36), ForeignKey("projects.id"), nullable=False
+    )
+    status: Mapped[ScanStatus] = mapped_column(
+        Enum(ScanStatus), default=ScanStatus.PENDING, nullable=False
+    )
+    security_score: Mapped[float | None] = mapped_column(Float, nullable=True)
+    risk_level: Mapped[str | None] = mapped_column(String(32), nullable=True)
+    files_scanned: Mapped[int] = mapped_column(Integer, default=0)
+    error_message: Mapped[str | None] = mapped_column(Text, nullable=True)
+    started_at: Mapped[datetime] = mapped_column(DateTime, default=datetime.utcnow)
+    completed_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
+
+    project: Mapped["Project"] = relationship(back_populates="scans")
+    vulnerabilities: Mapped[list["Vulnerability"]] = relationship(
+        back_populates="scan", cascade="all, delete-orphan"
+    )
+
+
+class Vulnerability(Base):
+    __tablename__ = "vulnerabilities"
+
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=_uuid)
+    scan_id: Mapped[str] = mapped_column(
+        String(36), ForeignKey("scans.id"), nullable=False
+    )
+    rule_id: Mapped[str] = mapped_column(String(128), nullable=False)
+    title: Mapped[str] = mapped_column(String(255), nullable=False)
+    severity: Mapped[Severity] = mapped_column(Enum(Severity), nullable=False)
+    owasp_category: Mapped[str | None] = mapped_column(String(128), nullable=True)
+    file_path: Mapped[str] = mapped_column(String(1024), nullable=False)
+    line_number: Mapped[int] = mapped_column(Integer, default=0)
+    code_snippet: Mapped[str | None] = mapped_column(Text, nullable=True)
+    description: Mapped[str | None] = mapped_column(Text, nullable=True)
+    source: Mapped[str] = mapped_column(String(32), default="builtin")
+
+    ai_explanation: Mapped[str | None] = mapped_column(Text, nullable=True)
+    ai_impact: Mapped[str | None] = mapped_column(Text, nullable=True)
+    ai_attack_scenario: Mapped[str | None] = mapped_column(Text, nullable=True)
+    ai_remediation_summary: Mapped[str | None] = mapped_column(Text, nullable=True)
+    ai_remediation_code: Mapped[str | None] = mapped_column(Text, nullable=True)
+    ai_explained_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
+
+    created_at: Mapped[datetime] = mapped_column(DateTime, default=datetime.utcnow)
+
+    scan: Mapped["Scan"] = relationship(back_populates="vulnerabilities")

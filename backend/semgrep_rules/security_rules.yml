@@ -1,0 +1,781 @@
+rules:
+  # ---------------------------------------------------------------------
+  # 1. SQL Injection
+  # ---------------------------------------------------------------------
+  - id: sqli-python-string-build
+    languages: [python]
+    severity: ERROR
+    message: >-
+      SQL query is built with string formatting/concatenation before being
+      executed. Use parameterized queries (placeholders + a values tuple)
+      instead of building SQL with %, .format(), or +.
+    metadata:
+      category: sql-injection
+      owasp: "A03:2021-Injection"
+      cwe: "CWE-89"
+      severity: critical
+    patterns:
+      - pattern-either:
+          - pattern: $CURSOR.execute($QUERY % (...))
+          - pattern: $CURSOR.execute($QUERY.format(...))
+          - pattern: $CURSOR.execute("..." + $X)
+          - pattern: $CURSOR.executemany($QUERY % (...))
+
+  - id: sqli-python-tainted-query-variable
+    mode: taint
+    languages: [python]
+    severity: ERROR
+    message: >-
+      A query string assembled with %-formatting or .format() is later
+      passed to execute(), even though the formatting happens on an earlier
+      line. Use parameterized queries instead of building SQL text by hand.
+    metadata:
+      category: sql-injection
+      owasp: "A03:2021-Injection"
+      cwe: "CWE-89"
+      severity: critical
+    pattern-sources:
+      - pattern: $FMT % (...)
+      - pattern: $FMT.format(...)
+    pattern-sinks:
+      - pattern: $CURSOR.execute(...)
+      - pattern: $CURSOR.executemany(...)
+
+  - id: sqli-python-fstring
+    languages: [python]
+    severity: ERROR
+    message: >-
+      SQL query built from an f-string is passed to execute(). f-strings
+      interpolate values directly into the query text, which allows SQL
+      injection if any interpolated value comes from user input.
+    metadata:
+      category: sql-injection
+      owasp: "A03:2021-Injection"
+      cwe: "CWE-89"
+      severity: critical
+    pattern-regex: '\.execute(?:many)?\(\s*f["''][^"'']*\b(?i:select|insert|update|delete)\b'
+    paths:
+      include:
+        - "*.py"
+
+  - id: sqli-js-query-build
+    languages: [javascript, typescript]
+    severity: ERROR
+    message: >-
+      A database query is built by concatenating or interpolating a value
+      directly into the query string. Use parameterized/prepared statements
+      instead.
+    metadata:
+      category: sql-injection
+      owasp: "A03:2021-Injection"
+      cwe: "CWE-89"
+      severity: critical
+    patterns:
+      - pattern-either:
+          - pattern: $DB.query("..." + $X, ...)
+          - pattern: $DB.query(`...${$X}...`, ...)
+          - pattern: $DB.execute("..." + $X, ...)
+
+  # ---------------------------------------------------------------------
+  # 2. Cross-Site Scripting (XSS)
+  # ---------------------------------------------------------------------
+  - id: xss-js-innerhtml-assignment
+    languages: [javascript, typescript]
+    severity: ERROR
+    message: >-
+      Assigning a non-literal value to innerHTML/outerHTML can lead to DOM-based
+      XSS if the value includes unsanitized user input. Use textContent, or
+      sanitize the HTML first (e.g. DOMPurify).
+    metadata:
+      category: xss
+      owasp: "A03:2021-Injection"
+      cwe: "CWE-79"
+      severity: high
+    patterns:
+      - pattern-either:
+          - pattern: $EL.innerHTML = $X
+          - pattern: $EL.outerHTML = $X
+      - pattern-not: $EL.innerHTML = "..."
+      - pattern-not: $EL.outerHTML = "..."
+
+  - id: xss-js-document-write
+    languages: [javascript, typescript]
+    severity: WARNING
+    message: >-
+      document.write()/writeln() renders its argument directly into the page.
+      If the argument includes user-controlled data, this is a reflected
+      XSS sink.
+    metadata:
+      category: xss
+      owasp: "A03:2021-Injection"
+      cwe: "CWE-79"
+      severity: high
+    patterns:
+      - pattern-either:
+          - pattern: document.write(...)
+          - pattern: document.writeln(...)
+
+  - id: xss-react-dangerously-set-innerhtml
+    languages: [javascript, typescript]
+    severity: ERROR
+    message: >-
+      dangerouslySetInnerHTML renders raw HTML. If the __html value is not
+      sanitized, this is a stored/reflected XSS sink.
+    metadata:
+      category: xss
+      owasp: "A03:2021-Injection"
+      cwe: "CWE-79"
+      severity: high
+    pattern: '<$TAG dangerouslySetInnerHTML={{__html: $X}} ... />'
+
+  - id: xss-python-render-template-string
+    languages: [python]
+    severity: ERROR
+    message: >-
+      render_template_string() compiles its argument as a Jinja2 template.
+      Passing a non-literal string (e.g. built from a request value) allows
+      server-side template injection / XSS.
+    metadata:
+      category: xss
+      owasp: "A03:2021-Injection"
+      cwe: "CWE-79"
+      severity: high
+    patterns:
+      - pattern: render_template_string($X, ...)
+      - pattern-not: render_template_string("...", ...)
+
+  - id: xss-python-mark-safe
+    languages: [python]
+    severity: WARNING
+    message: >-
+      mark_safe()/format_html() disables Django's autoescaping for this
+      value. If it includes user input, this is an XSS sink.
+    metadata:
+      category: xss
+      owasp: "A03:2021-Injection"
+      cwe: "CWE-79"
+      severity: medium
+    pattern-either:
+      - pattern: mark_safe($X)
+      - pattern: mark_safe(...)
+
+  # ---------------------------------------------------------------------
+  # 3. Command Injection
+  # ---------------------------------------------------------------------
+  - id: cmdi-python-os-system
+    languages: [python]
+    severity: ERROR
+    message: >-
+      os.system()/os.popen() runs its argument through the shell. If any
+      part of the command is derived from user input, this is a command
+      injection vulnerability.
+    metadata:
+      category: command-injection
+      owasp: "A03:2021-Injection"
+      cwe: "CWE-78"
+      severity: critical
+    patterns:
+      - pattern-either:
+          - pattern: os.system($CMD)
+          - pattern: os.popen($CMD)
+
+  - id: cmdi-python-subprocess-shell-true
+    languages: [python]
+    severity: ERROR
+    message: >-
+      subprocess call with shell=True executes the command through the
+      system shell. Combined with a command built from untrusted input,
+      this allows arbitrary command injection. Prefer shell=False with an
+      argument list.
+    metadata:
+      category: command-injection
+      owasp: "A03:2021-Injection"
+      cwe: "CWE-78"
+      severity: critical
+    pattern-either:
+      - pattern: subprocess.run(..., shell=True, ...)
+      - pattern: subprocess.call(..., shell=True, ...)
+      - pattern: subprocess.Popen(..., shell=True, ...)
+      - pattern: subprocess.check_output(..., shell=True, ...)
+      - pattern: subprocess.check_call(..., shell=True, ...)
+
+  - id: cmdi-js-child-process-exec
+    languages: [javascript, typescript]
+    severity: ERROR
+    message: >-
+      child_process.exec()/execSync() runs its argument through the shell.
+      A command string built via concatenation or a template literal can
+      allow command injection. Prefer execFile()/spawn() with an argument
+      array.
+    metadata:
+      category: command-injection
+      owasp: "A03:2021-Injection"
+      cwe: "CWE-78"
+      severity: critical
+    patterns:
+      - pattern-either:
+          - pattern: $CP.exec("..." + $X, ...)
+          - pattern: $CP.exec(`...${$X}...`, ...)
+          - pattern: $CP.execSync("..." + $X, ...)
+          - pattern: $CP.execSync(`...${$X}...`, ...)
+
+  - id: cmdi-php-shell-functions
+    languages: [generic]
+    severity: ERROR
+    message: >-
+      PHP shell-execution function called with a variable argument. If the
+      command includes untrusted input, this is a command injection
+      vulnerability.
+    metadata:
+      category: command-injection
+      owasp: "A03:2021-Injection"
+      cwe: "CWE-78"
+      severity: critical
+    pattern-regex: '\b(?:shell_exec|system|passthru|proc_open)\s*\('
+    paths:
+      include:
+        - "*.php"
+
+  # ---------------------------------------------------------------------
+  # 4. Path Traversal
+  # ---------------------------------------------------------------------
+  - id: traversal-python-request-controlled-path
+    languages: [generic]
+    severity: ERROR
+    message: >-
+      A file path derived from request input (query/form/args) is used to
+      open or send a file. Without validating/normalizing the path, an
+      attacker can supply "../" segments to escape the intended directory.
+    metadata:
+      category: path-traversal
+      owasp: "A01:2021-Broken Access Control"
+      cwe: "CWE-22"
+      severity: high
+    pattern-regex: '\b(?:open|send_file|send_from_directory)\s*\([^)]*request\.(?:args|form|values|GET|POST|params|query)'
+    paths:
+      include:
+        - "*.py"
+
+  - id: traversal-python-tainted-path-variable
+    mode: taint
+    languages: [python]
+    severity: ERROR
+    message: >-
+      A path read from the request (query/form/args) is assigned to a
+      variable that is later used to open or send a file. Validate that the
+      resolved path stays within the intended base directory before use.
+    metadata:
+      category: path-traversal
+      owasp: "A01:2021-Broken Access Control"
+      cwe: "CWE-22"
+      severity: high
+    pattern-sources:
+      - pattern: request.args.get(...)
+      - pattern: request.form.get(...)
+      - pattern: request.values.get(...)
+      - pattern: request.args[...]
+      - pattern: request.GET.get(...)
+      - pattern: request.POST.get(...)
+    pattern-sinks:
+      - pattern: open(...)
+      - pattern: send_file(...)
+      - pattern: send_from_directory(...)
+
+  - id: traversal-js-request-controlled-path
+    languages: [generic]
+    severity: ERROR
+    message: >-
+      A file path built from request input (query/params/body) is passed to
+      a filesystem read/join call. Validate and normalize the path (e.g.
+      path.resolve + check it stays under the intended base directory)
+      before use.
+    metadata:
+      category: path-traversal
+      owasp: "A01:2021-Broken Access Control"
+      cwe: "CWE-22"
+      severity: high
+    pattern-regex: '\b(?:readFile|readFileSync|createReadStream|sendFile)\s*\([^)]*req\.(?:query|params|body)'
+    paths:
+      include:
+        - "*.js"
+        - "*.jsx"
+        - "*.ts"
+        - "*.tsx"
+
+  # ---------------------------------------------------------------------
+  # 5. Server-Side Request Forgery (SSRF)
+  # ---------------------------------------------------------------------
+  - id: ssrf-python-requests-dynamic-url
+    languages: [python]
+    severity: ERROR
+    message: >-
+      An HTTP request is made to a non-literal URL. If the URL (or host)
+      comes from user input, this allows server-side request forgery —
+      validate/allow-list the destination before fetching it.
+    metadata:
+      category: ssrf
+      owasp: "A10:2021-Server-Side Request Forgery"
+      cwe: "CWE-918"
+      severity: high
+    patterns:
+      - pattern-either:
+          - pattern: requests.get($URL, ...)
+          - pattern: requests.post($URL, ...)
+          - pattern: requests.put($URL, ...)
+          - pattern: requests.request($METHOD, $URL, ...)
+          - pattern: urllib.request.urlopen($URL)
+      - pattern-not: requests.get("...", ...)
+      - pattern-not: requests.post("...", ...)
+      - pattern-not: requests.put("...", ...)
+      - pattern-not: requests.request($METHOD, "...", ...)
+      - pattern-not: urllib.request.urlopen("...")
+
+  - id: ssrf-js-fetch-dynamic-url
+    languages: [javascript, typescript]
+    severity: ERROR
+    message: >-
+      fetch()/axios call to a non-literal URL. If the URL is derived from
+      user input, this allows server-side request forgery — validate or
+      allow-list the destination host before fetching it.
+    metadata:
+      category: ssrf
+      owasp: "A10:2021-Server-Side Request Forgery"
+      cwe: "CWE-918"
+      severity: high
+    patterns:
+      - pattern-either:
+          - pattern: fetch($URL, ...)
+          - pattern: axios.get($URL, ...)
+          - pattern: axios.post($URL, ...)
+      - pattern-not: fetch("...", ...)
+      - pattern-not: axios.get("...", ...)
+      - pattern-not: axios.post("...", ...)
+
+  # ---------------------------------------------------------------------
+  # 6. XML External Entity (XXE)
+  # ---------------------------------------------------------------------
+  - id: xxe-python-lxml-resolve-entities
+    languages: [python]
+    severity: ERROR
+    message: >-
+      lxml XMLParser created with resolve_entities=True. This enables
+      external entity resolution, allowing XXE attacks (local file
+      disclosure, SSRF). Use resolve_entities=False (the safe default).
+    metadata:
+      category: xxe
+      owasp: "A05:2021-Security Misconfiguration"
+      cwe: "CWE-611"
+      severity: high
+    pattern-either:
+      - pattern: etree.XMLParser(..., resolve_entities=True, ...)
+      - pattern: lxml.etree.XMLParser(..., resolve_entities=True, ...)
+
+  - id: xxe-generic-external-entities-enabled
+    languages: [generic]
+    severity: ERROR
+    message: >-
+      An XML parser feature enabling external general/parameter entities is
+      explicitly turned on. This is the classic XXE misconfiguration —
+      disable external entity resolution instead.
+    metadata:
+      category: xxe
+      owasp: "A05:2021-Security Misconfiguration"
+      cwe: "CWE-611"
+      severity: high
+    pattern-regex: 'setFeature\s*\(\s*["''][^"'']*EXTERNAL_(?:GENERAL|PARAMETER)_ENTITIES["'']\s*,\s*true'
+    paths:
+      include:
+        - "*.java"
+        - "*.py"
+
+  - id: xxe-java-documentbuilderfactory
+    languages: [generic]
+    severity: WARNING
+    message: >-
+      DocumentBuilderFactory instance created — review that external entity
+      resolution and DOCTYPE processing are explicitly disabled
+      (setFeature("http://apache.org/xml/features/disallow-doctype-decl",
+      true)) to prevent XXE.
+    metadata:
+      category: xxe
+      owasp: "A05:2021-Security Misconfiguration"
+      cwe: "CWE-611"
+      severity: medium
+    pattern-regex: 'DocumentBuilderFactory\.newInstance\s*\(\s*\)'
+    paths:
+      include:
+        - "*.java"
+
+  # ---------------------------------------------------------------------
+  # 7. Hardcoded API Keys
+  # ---------------------------------------------------------------------
+  - id: secrets-aws-access-key
+    languages: [generic]
+    severity: ERROR
+    message: "An AWS Access Key ID is hardcoded in source. Rotate this key and load credentials from the environment or a secrets manager instead."
+    metadata:
+      category: hardcoded-api-keys
+      owasp: "A07:2021-Identification and Authentication Failures"
+      cwe: "CWE-798"
+      severity: critical
+    pattern-regex: '\bAKIA[0-9A-Z]{16}\b'
+
+  - id: secrets-google-api-key
+    languages: [generic]
+    severity: ERROR
+    message: "A Google API key is hardcoded in source. Rotate this key and load it from the environment or a secrets manager instead."
+    metadata:
+      category: hardcoded-api-keys
+      owasp: "A07:2021-Identification and Authentication Failures"
+      cwe: "CWE-798"
+      severity: critical
+    pattern-regex: '\bAIza[0-9A-Za-z_\-]{35}\b'
+
+  - id: secrets-stripe-live-key
+    languages: [generic]
+    severity: ERROR
+    message: "A live Stripe secret key is hardcoded in source. Rotate this key immediately and load it from the environment or a secrets manager."
+    metadata:
+      category: hardcoded-api-keys
+      owasp: "A07:2021-Identification and Authentication Failures"
+      cwe: "CWE-798"
+      severity: critical
+    pattern-regex: '\bsk_live_[0-9a-zA-Z]{16,}\b'
+
+  - id: secrets-slack-token
+    languages: [generic]
+    severity: ERROR
+    message: "A Slack token is hardcoded in source. Rotate this token and load it from the environment or a secrets manager instead."
+    metadata:
+      category: hardcoded-api-keys
+      owasp: "A07:2021-Identification and Authentication Failures"
+      cwe: "CWE-798"
+      severity: critical
+    pattern-regex: '\bxox[baprs]-[0-9A-Za-z\-]{10,}\b'
+
+  - id: secrets-generic-api-key-assignment
+    languages: [generic]
+    severity: WARNING
+    message: >-
+      A variable named like an API key is assigned a hardcoded literal
+      value. Load secrets from the environment or a secrets manager
+      instead of committing them to source.
+    metadata:
+      category: hardcoded-api-keys
+      owasp: "A07:2021-Identification and Authentication Failures"
+      cwe: "CWE-798"
+      severity: high
+    pattern-regex: '(?i)\b(?:api[_-]?key|apikey|access[_-]?key|client[_-]?secret)\s*[:=]\s*["''][A-Za-z0-9_\-/+=]{12,}["'']'
+
+  - id: secrets-private-key-block
+    languages: [generic]
+    severity: ERROR
+    message: "A PEM-encoded private key is committed to source. Revoke/rotate this key immediately and store keys outside version control."
+    metadata:
+      category: hardcoded-api-keys
+      owasp: "A02:2021-Cryptographic Failures"
+      cwe: "CWE-798"
+      severity: critical
+    pattern-regex: '-----BEGIN (?:RSA|EC|DSA|OPENSSH|PRIVATE) KEY-----'
+
+  # ---------------------------------------------------------------------
+  # 8. Hardcoded Passwords
+  # ---------------------------------------------------------------------
+  - id: secrets-hardcoded-password-assignment
+    languages: [generic]
+    severity: WARNING
+    message: >-
+      A password/credential is hardcoded as a literal value. Load
+      credentials from the environment or a secrets manager instead of
+      committing them to source.
+    metadata:
+      category: hardcoded-passwords
+      owasp: "A07:2021-Identification and Authentication Failures"
+      cwe: "CWE-798"
+      severity: critical
+    pattern-regex: '(?i)\b(?:password|passwd|pwd)\s*[:=]\s*["''][^"''\s]{4,}["'']'
+
+  - id: secrets-connection-string-credentials
+    languages: [generic]
+    severity: ERROR
+    message: >-
+      A connection string embeds a username and password directly. Move
+      credentials into the environment or a secrets manager and reference
+      them at runtime.
+    metadata:
+      category: hardcoded-passwords
+      owasp: "A07:2021-Identification and Authentication Failures"
+      cwe: "CWE-798"
+      severity: critical
+    pattern-regex: '\b(?:postgres|postgresql|mysql|mongodb(?:\+srv)?|redis|amqp)://[^:\s/"'']+:[^@\s/"'']+@'
+
+  # ---------------------------------------------------------------------
+  # 9. Weak Authentication Logic
+  # ---------------------------------------------------------------------
+  - id: weak-auth-jwt-alg-none
+    languages: [generic]
+    severity: ERROR
+    message: >-
+      JWT verification explicitly allows the "none" algorithm or disables
+      signature verification. This lets an attacker forge tokens that will
+      be accepted as valid. Require a specific signing algorithm and always
+      verify the signature.
+    metadata:
+      category: weak-authentication-logic
+      owasp: "A07:2021-Identification and Authentication Failures"
+      cwe: "CWE-347"
+      severity: critical
+    pattern-regex: '(?i)(?:algorithms\s*=\s*\[\s*["'']none["'']\s*\]|verify_signature["'']?\s*[:=]\s*False)'
+
+  - id: weak-auth-hardcoded-credential-check
+    languages: [python]
+    severity: ERROR
+    message: >-
+      Authentication decision compares user-supplied credentials directly
+      against hardcoded literal values. This is a backdoor/test credential
+      left in code — remove it and authenticate against a real credential
+      store with hashed password comparison.
+    metadata:
+      category: weak-authentication-logic
+      owasp: "A07:2021-Identification and Authentication Failures"
+      cwe: "CWE-798"
+      severity: critical
+    pattern-either:
+      - pattern: |
+          if $USER == "..." and $PASS == "...":
+              ...
+      - pattern: |
+          if $PASS == "...":
+              ...
+
+  - id: weak-auth-insecure-cookie
+    languages: [generic]
+    severity: WARNING
+    message: >-
+      Session/auth cookie configuration explicitly disables the Secure
+      flag. Over plain HTTP this exposes the session cookie to network
+      eavesdropping — set Secure (and HttpOnly/SameSite) on auth cookies.
+    metadata:
+      category: weak-authentication-logic
+      owasp: "A07:2021-Identification and Authentication Failures"
+      cwe: "CWE-614"
+      severity: medium
+    pattern-regex: '(?i)(?:SESSION_COOKIE_SECURE\s*=\s*False|secure\s*[:=]\s*False)'
+
+  # ---------------------------------------------------------------------
+  # 10. Unsafe File Operations
+  # ---------------------------------------------------------------------
+  - id: unsafe-file-chmod-permissive
+    languages: [generic]
+    severity: WARNING
+    message: >-
+      File permissions are set to world-writable/executable (777). Grant
+      only the minimum permissions the file actually needs.
+    metadata:
+      category: unsafe-file-operations
+      owasp: "A05:2021-Security Misconfiguration"
+      cwe: "CWE-732"
+      severity: medium
+    pattern-regex: '\bchmod\s*\([^,)]+,\s*0?o?777\)'
+    paths:
+      include:
+        - "*.py"
+        - "*.js"
+        - "*.ts"
+
+  - id: unsafe-file-tempfile-mktemp
+    languages: [python]
+    severity: WARNING
+    message: >-
+      tempfile.mktemp() returns a name without creating the file, leaving a
+      race window (TOCTOU) where another process can create it first. Use
+      tempfile.mkstemp() or NamedTemporaryFile() instead.
+    metadata:
+      category: unsafe-file-operations
+      owasp: "A01:2021-Broken Access Control"
+      cwe: "CWE-377"
+      severity: medium
+    pattern: tempfile.mktemp(...)
+
+  - id: unsafe-file-extractall
+    languages: [python]
+    severity: ERROR
+    message: >-
+      extractall() on an archive (tarfile/zipfile) from an untrusted source
+      is vulnerable to path traversal ("zip slip") — a crafted entry name
+      (e.g. "../../etc/passwd") can write outside the target directory.
+      Validate each member's resolved path stays within the destination (or
+      pass filter="data" on Python 3.12+) before extracting.
+    metadata:
+      category: unsafe-file-operations
+      owasp: "A08:2021-Software and Data Integrity Failures"
+      cwe: "CWE-22"
+      severity: high
+    pattern: $ARCHIVE.extractall(...)
+
+  # ---------------------------------------------------------------------
+  # 11. Insecure Deserialization
+  # ---------------------------------------------------------------------
+  - id: deserial-python-pickle
+    languages: [python]
+    severity: ERROR
+    message: >-
+      pickle.load()/loads() executes arbitrary code embedded in the pickle
+      stream during deserialization. Never unpickle data from an untrusted
+      or unauthenticated source — use a safe format (JSON) instead.
+    metadata:
+      category: insecure-deserialization
+      owasp: "A08:2021-Software and Data Integrity Failures"
+      cwe: "CWE-502"
+      severity: critical
+    pattern-either:
+      - pattern: pickle.load(...)
+      - pattern: pickle.loads(...)
+
+  - id: deserial-python-yaml-unsafe-load
+    languages: [python]
+    severity: ERROR
+    message: >-
+      yaml.load() without SafeLoader can instantiate arbitrary Python
+      objects from the YAML document, leading to code execution on
+      untrusted input. Use yaml.safe_load() instead.
+    metadata:
+      category: insecure-deserialization
+      owasp: "A08:2021-Software and Data Integrity Failures"
+      cwe: "CWE-502"
+      severity: critical
+    patterns:
+      - pattern-either:
+          - pattern: yaml.load($X)
+          - pattern: yaml.load($X, Loader=yaml.Loader)
+          - pattern: yaml.load($X, Loader=yaml.UnsafeLoader)
+
+  - id: deserial-python-marshal
+    languages: [python]
+    severity: ERROR
+    message: >-
+      marshal.load()/loads() is not designed to be safe against malformed
+      or malicious input and can crash the interpreter or execute code.
+      Never deserialize marshal data from an untrusted source.
+    metadata:
+      category: insecure-deserialization
+      owasp: "A08:2021-Software and Data Integrity Failures"
+      cwe: "CWE-502"
+      severity: high
+    pattern-either:
+      - pattern: marshal.load(...)
+      - pattern: marshal.loads(...)
+
+  - id: deserial-php-unserialize
+    languages: [generic]
+    severity: ERROR
+    message: >-
+      PHP unserialize() on untrusted input can trigger object injection —
+      invoking __wakeup()/__destruct() magic methods with attacker-controlled
+      properties. Use json_decode() instead, or unserialize() with an
+      explicit allowed_classes list.
+    metadata:
+      category: insecure-deserialization
+      owasp: "A08:2021-Software and Data Integrity Failures"
+      cwe: "CWE-502"
+      severity: critical
+    pattern-regex: '\bunserialize\s*\('
+    paths:
+      include:
+        - "*.php"
+
+  - id: deserial-java-objectinputstream
+    languages: [generic]
+    severity: WARNING
+    message: >-
+      ObjectInputStream deserializes a Java object graph, which can execute
+      arbitrary code via gadget chains if the stream comes from an
+      untrusted source. Avoid native Java deserialization for untrusted
+      data, or validate with a class allow-list (e.g. ObjectInputFilter).
+    metadata:
+      category: insecure-deserialization
+      owasp: "A08:2021-Software and Data Integrity Failures"
+      cwe: "CWE-502"
+      severity: high
+    pattern-regex: 'new\s+ObjectInputStream\s*\('
+    paths:
+      include:
+        - "*.java"
+
+  # ---------------------------------------------------------------------
+  # 12. Dangerous Function Calls
+  # ---------------------------------------------------------------------
+  - id: dangerous-python-eval-exec
+    languages: [python]
+    severity: ERROR
+    message: >-
+      eval()/exec() compiles and runs its argument as code. If any part of
+      the string is influenced by user input, this is arbitrary code
+      execution.
+    metadata:
+      category: dangerous-function-calls
+      owasp: "A03:2021-Injection"
+      cwe: "CWE-95"
+      severity: critical
+    pattern-either:
+      - pattern: eval(...)
+      - pattern: exec(...)
+
+  - id: dangerous-js-eval
+    languages: [javascript, typescript]
+    severity: ERROR
+    message: >-
+      eval() compiles and runs its argument as code. If any part of the
+      string is influenced by user input, this is arbitrary code execution.
+    metadata:
+      category: dangerous-function-calls
+      owasp: "A03:2021-Injection"
+      cwe: "CWE-95"
+      severity: critical
+    pattern: eval(...)
+
+  - id: dangerous-js-new-function
+    languages: [javascript, typescript]
+    severity: ERROR
+    message: >-
+      The Function constructor compiles its string arguments into a new
+      function, equivalent to eval(). Never build it from untrusted input.
+    metadata:
+      category: dangerous-function-calls
+      owasp: "A03:2021-Injection"
+      cwe: "CWE-95"
+      severity: critical
+    pattern: new Function(...)
+
+  - id: dangerous-js-settimeout-string
+    languages: [javascript, typescript]
+    severity: WARNING
+    message: >-
+      setTimeout()/setInterval() called with a string first argument
+      evaluates that string as code (like eval()) when the timer fires.
+      Pass a function reference instead.
+    metadata:
+      category: dangerous-function-calls
+      owasp: "A03:2021-Injection"
+      cwe: "CWE-95"
+      severity: high
+    pattern-either:
+      - pattern: setTimeout("...", $T)
+      - pattern: setInterval("...", $T)
+
+  - id: dangerous-php-eval-and-dynamic-code
+    languages: [generic]
+    severity: ERROR
+    message: >-
+      PHP eval()/create_function()/assert() with a string argument executes
+      arbitrary code. If any part of the input is user-controlled, this is
+      remote code execution.
+    metadata:
+      category: dangerous-function-calls
+      owasp: "A03:2021-Injection"
+      cwe: "CWE-95"
+      severity: critical
+    pattern-regex: '\b(?:eval|create_function)\s*\('
+    paths:
+      include:
+        - "*.php"

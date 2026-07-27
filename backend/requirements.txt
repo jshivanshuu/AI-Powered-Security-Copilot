@@ -1,0 +1,11 @@
+fastapi>=0.115
+uvicorn[standard]>=0.32
+sqlalchemy>=2.0
+psycopg2-binary>=2.9
+pydantic>=2.9
+pydantic-settings>=2.6
+python-multipart>=0.0.12
+python-dotenv>=1.0
+bandit>=1.7
+semgrep>=1.70
+anthropic>=0.40

@@ -1,0 +1,5 @@
+# Root-level convenience file so `pip install -r requirements.txt` works from
+# the repo root. The actual dependency list lives in backend/requirements.txt
+# (the only Python package in this repo) — keep it as the single source of
+# truth and edit it there.
+-r backend/requirements.txt
