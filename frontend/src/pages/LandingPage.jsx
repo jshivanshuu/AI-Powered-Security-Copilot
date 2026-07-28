@@ -6,7 +6,7 @@ const FEATURES = [
   {
     icon: "✨",
     title: "AI-powered explanations",
-    body: "Claude explains every finding in plain English — what it means, why it matters, and how to fix it.",
+    body: "Gemini explains every finding in plain English — what it means, why it matters, and how to fix it.",
   },
   {
     icon: "🛡",
@@ -102,7 +102,7 @@ export default function LandingPage() {
         <h1 className="landing-hero-title">Find and fix vulnerabilities before they ship</h1>
         <p className="landing-hero-subtitle">
           Upload a project or point us at a GitHub repository. We run static analysis, score
-          your security posture, and use Claude to explain exactly what's wrong and how to fix it.
+          your security posture, and use Gemini to explain exactly what's wrong and how to fix it.
         </p>
       </section>
 

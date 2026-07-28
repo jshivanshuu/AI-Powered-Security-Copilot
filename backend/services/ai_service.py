@@ -1,10 +1,13 @@
+import hashlib
 import json
-from functools import lru_cache
 
-import anthropic
+from google import genai
+from google.genai import errors as genai_errors
+from google.genai import types
+from sqlalchemy.orm import Session
 
 from app.config import get_settings
-from database.models import Vulnerability
+from database.models import AIExplanationCache, Vulnerability
 from utils.logger import get_logger
 
 logger = get_logger(__name__)
@@ -44,6 +47,16 @@ _EXPLANATION_SCHEMA = {
     "additionalProperties": False,
 }
 
+# finish_reason values that mean the model declined to answer rather than
+# simply running out of tokens or hitting some other benign stop condition.
+_REFUSAL_FINISH_REASONS = {
+    types.FinishReason.SAFETY,
+    types.FinishReason.PROHIBITED_CONTENT,
+    types.FinishReason.BLOCKLIST,
+    types.FinishReason.RECITATION,
+    types.FinishReason.SPII,
+}
+
 
 class AIServiceError(Exception):
     pass
@@ -53,14 +66,15 @@ class AIRefusalError(AIServiceError):
     """Raised when the model declines to analyze the finding for safety reasons."""
 
 
-@lru_cache
-def _get_client() -> anthropic.Anthropic:
-    if not settings.ANTHROPIC_API_KEY:
-        # Falls through to anthropic's own credential resolution (env var /
-        # `ant auth login` profile) if this is unset; only raise once we know
-        # neither is available.
-        pass
-    return anthropic.Anthropic(api_key=settings.ANTHROPIC_API_KEY or None)
+def _get_client() -> genai.Client:
+    try:
+        return genai.Client(api_key=settings.GEMINI_API_KEY)
+    except ValueError as exc:
+        # google-genai raises a plain ValueError at client-construction time
+        # when no API key is resolvable (no Vertex AI / ADC configured either).
+        raise AIServiceError(
+            "Gemini API is not configured on the server (missing GEMINI_API_KEY)"
+        ) from exc
 
 
 def _build_prompt(vuln: Vulnerability) -> str:
@@ -84,47 +98,96 @@ shown rather than generic. This is defensive security review of the developer's 
 """
 
 
-def explain_vulnerability(vuln: Vulnerability) -> dict:
-    """Call Claude to produce an explanation, risk assessment, attack scenario, and
-    remediation for a single vulnerability finding. Returns a dict matching
-    VulnerabilityExplainResponse."""
+def _code_hash(code_snippet: str | None) -> str:
+    return hashlib.sha256((code_snippet or "").encode("utf-8")).hexdigest()
+
+
+def _get_cached_explanation(db: Session, rule_id: str, code_hash: str) -> dict | None:
+    row = (
+        db.query(AIExplanationCache)
+        .filter(AIExplanationCache.rule_id == rule_id, AIExplanationCache.code_hash == code_hash)
+        .first()
+    )
+    if not row:
+        return None
+    return {
+        "explanation": row.explanation,
+        "impact": row.impact,
+        "attack_scenario": row.attack_scenario,
+        "remediation_summary": row.remediation_summary,
+        "remediation_code": row.remediation_code,
+    }
+
+
+def _store_cached_explanation(db: Session, rule_id: str, code_hash: str, result: dict) -> None:
+    try:
+        db.add(
+            AIExplanationCache(
+                rule_id=rule_id,
+                code_hash=code_hash,
+                explanation=result["explanation"],
+                impact=result["impact"],
+                attack_scenario=result["attack_scenario"],
+                remediation_summary=result["remediation_summary"],
+                remediation_code=result["remediation_code"],
+            )
+        )
+        db.commit()
+    except Exception:  # noqa: BLE001 - caching is an optimization, never fatal
+        db.rollback()
+        logger.warning("Could not write AI explanation cache entry for rule %s", rule_id)
+
+
+def _call_gemini(prompt: str) -> dict:
     client = _get_client()
 
     try:
-        response = client.messages.create(
-            model=settings.ANTHROPIC_MODEL,
-            max_tokens=2048,
-            output_config={"format": {"type": "json_schema", "schema": _EXPLANATION_SCHEMA}},
-            messages=[{"role": "user", "content": _build_prompt(vuln)}],
+        response = client.models.generate_content(
+            model=settings.GEMINI_MODEL,
+            contents=prompt,
+            config=types.GenerateContentConfig(
+                max_output_tokens=2048,
+                response_mime_type="application/json",
+                response_json_schema=_EXPLANATION_SCHEMA,
+            ),
         )
-    except anthropic.APIStatusError as exc:
-        logger.error("Anthropic API error while explaining %s: %s", vuln.id, exc)
+    except genai_errors.APIError as exc:
+        logger.error("Gemini API error while explaining a finding: %s", exc)
         raise AIServiceError(str(exc)) from exc
-    except anthropic.APIConnectionError as exc:
-        logger.error("Anthropic connection error while explaining %s: %s", vuln.id, exc)
-        raise AIServiceError("Could not reach the Claude API") from exc
-    except (TypeError, ValueError) as exc:
-        # The SDK raises a plain TypeError (not an APIStatusError) when no
-        # credentials are resolvable at all — surface it as a clean 502
-        # instead of letting it escape as an unhandled 500.
-        logger.error("Anthropic client misconfigured while explaining %s: %s", vuln.id, exc)
-        raise AIServiceError(
-            "Claude API is not configured on the server (missing ANTHROPIC_API_KEY)"
-        ) from exc
     except Exception as exc:  # noqa: BLE001 - last resort at this external-call boundary
-        logger.exception("Unexpected error while explaining %s", vuln.id)
-        raise AIServiceError(f"Unexpected error calling Claude: {exc}") from exc
+        logger.exception("Unexpected error while calling Gemini")
+        raise AIServiceError(f"Unexpected error calling Gemini: {exc}") from exc
 
-    if response.stop_reason == "refusal":
-        raise AIRefusalError(
-            "Claude declined to analyze this finding. Try again or review it manually."
-        )
+    candidates = response.candidates or []
+    if not candidates:
+        block_reason = getattr(response.prompt_feedback, "block_reason", None) if response.prompt_feedback else None
+        if block_reason:
+            raise AIRefusalError("Gemini declined to analyze this finding. Try again or review it manually.")
+        raise AIServiceError("Gemini returned no response content")
 
-    text_block = next((b.text for b in response.content if b.type == "text"), None)
-    if not text_block:
-        raise AIServiceError("Claude returned no explanation content")
+    if candidates[0].finish_reason in _REFUSAL_FINISH_REASONS:
+        raise AIRefusalError("Gemini declined to analyze this finding. Try again or review it manually.")
+
+    text = response.text
+    if not text:
+        raise AIServiceError("Gemini returned no explanation content")
 
     try:
-        return json.loads(text_block)
+        return json.loads(text)
     except json.JSONDecodeError as exc:
-        raise AIServiceError("Claude returned malformed JSON") from exc
+        raise AIServiceError("Gemini returned malformed JSON") from exc
+
+
+def explain_vulnerability(db: Session, vuln: Vulnerability) -> dict:
+    """Explain a finding via Gemini, or return a cached explanation if the
+    same rule has already been explained for identical code — across files,
+    scans, and projects, not just within one scan."""
+    code_hash = _code_hash(vuln.code_snippet)
+    cached = _get_cached_explanation(db, vuln.rule_id, code_hash)
+    if cached is not None:
+        logger.info("AI explanation cache hit for rule %s", vuln.rule_id)
+        return cached
+
+    result = _call_gemini(_build_prompt(vuln))
+    _store_cached_explanation(db, vuln.rule_id, code_hash, result)
+    return result

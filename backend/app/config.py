@@ -16,8 +16,8 @@ class Settings(BaseSettings):
     # postgresql+psycopg2://user:password@localhost:5432/security_copilot
     DATABASE_URL: str = "sqlite:///./security_copilot.db"
 
-    ANTHROPIC_API_KEY: str | None = None
-    ANTHROPIC_MODEL: str = "claude-opus-5"
+    GEMINI_API_KEY: str | None = None
+    GEMINI_MODEL: str = "gemini-2.5-flash"
 
     UPLOAD_DIR: Path = BASE_DIR / "uploads"
     REPORTS_DIR: Path = BASE_DIR / "reports"
@@ -27,6 +27,8 @@ class Settings(BaseSettings):
 
     GITHUB_CLONE_DEPTH: int = 1
     SCAN_MAX_FILE_SIZE_KB: int = 1024
+    # None = auto-detect from os.cpu_count() at scan time.
+    SEMGREP_JOBS: int | None = None
 
 
 @lru_cache

@@ -1,6 +1,6 @@
 const BASE_STEPS = [
   { key: "static_analysis", label: "Static code analysis", detail: "Running built-in rules, Bandit, and Semgrep against the source" },
-  { key: "ai_analysis", label: "AI vulnerability analysis", detail: "Asking Claude to explain and prioritize findings", optional: true },
+  { key: "ai_analysis", label: "AI vulnerability analysis", detail: "Asking Gemini to explain and prioritize findings", optional: true },
   { key: "scoring", label: "Security score calculation", detail: "Weighing findings by severity into a 0–100 score" },
   { key: "report_ready", label: "Report generation", detail: "Preparing the dashboard and downloadable report" },
 ];

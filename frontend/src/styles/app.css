@@ -1000,6 +1000,21 @@
   color: var(--text-primary);
 }
 
+.live-findings-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+  margin-top: 16px;
+  font-size: 13px;
+}
+
+.live-findings-count {
+  color: var(--text-secondary);
+  font-weight: 550;
+  margin-right: 4px;
+}
+
 /* Sortable table headers + category filter */
 
 .vuln-table th.sortable {

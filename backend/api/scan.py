@@ -12,11 +12,37 @@ from database.models import Project, Scan, ScanStage, ScanStatus, Vulnerability
 from schemas.scan_schema import ScanCreate, ScanOut, ScanSummary
 from services import scanner_service, scoring_service
 from services.ai_service import AIServiceError, explain_vulnerability as ai_explain
+from utils.file_handler import list_source_files
 from utils.logger import get_logger
 
 logger = get_logger(__name__)
 settings = get_settings()
 router = APIRouter(prefix="/api", tags=["scans"])
+
+
+def _persist_findings(db, scan: Scan, findings: list[scanner_service.Finding]) -> list[Vulnerability]:
+    """Insert and commit one engine's findings immediately, rather than
+    waiting for every engine to finish, so a poller sees results accumulate
+    over the course of the scan instead of all-at-once at the very end."""
+    vulnerabilities = [
+        Vulnerability(
+            scan_id=scan.id,
+            rule_id=f.rule_id,
+            title=f.title,
+            severity=f.severity,
+            owasp_category=f.owasp_category,
+            file_path=f.file_path,
+            line_number=f.line_number,
+            code_snippet=f.code_snippet,
+            description=f.description,
+            source=f.source,
+        )
+        for f in findings
+    ]
+    if vulnerabilities:
+        db.add_all(vulnerabilities)
+        db.commit()
+    return vulnerabilities
 
 
 def _run_scan_job(scan_id: str, source_dir: str, auto_explain: bool) -> None:
@@ -30,8 +56,19 @@ def _run_scan_job(scan_id: str, source_dir: str, auto_explain: bool) -> None:
         scan.current_stage = ScanStage.STATIC_ANALYSIS.value
         db.commit()
 
+        source_path = Path(source_dir)
         try:
-            findings, files_scanned = scanner_service.run_scan(Path(source_dir))
+            files = list_source_files(source_path)
+            all_vulnerabilities: list[Vulnerability] = []
+            all_vulnerabilities += _persist_findings(
+                db, scan, scanner_service.run_builtin_scan(source_path, files)
+            )
+            all_vulnerabilities += _persist_findings(
+                db, scan, scanner_service.run_bandit_scan(source_path, files)
+            )
+            all_vulnerabilities += _persist_findings(
+                db, scan, scanner_service.run_semgrep_scan(source_path, files)
+            )
         except Exception as exc:  # noqa: BLE001 - surface any scan failure on the record
             logger.exception("Scan %s failed", scan_id)
             scan.status = ScanStatus.FAILED
@@ -40,30 +77,13 @@ def _run_scan_job(scan_id: str, source_dir: str, auto_explain: bool) -> None:
             db.commit()
             return
 
-        vulnerabilities = [
-            Vulnerability(
-                scan_id=scan.id,
-                rule_id=f.rule_id,
-                title=f.title,
-                severity=f.severity,
-                owasp_category=f.owasp_category,
-                file_path=f.file_path,
-                line_number=f.line_number,
-                code_snippet=f.code_snippet,
-                description=f.description,
-                source=f.source,
-            )
-            for f in findings
-        ]
-        db.add_all(vulnerabilities)
-
         scan.current_stage = ScanStage.SCORING.value
         db.commit()
 
-        score = scoring_service.compute_security_score(vulnerabilities)
+        score = scoring_service.compute_security_score(all_vulnerabilities)
         scan.security_score = score
         scan.risk_level = scoring_service.risk_level_for_score(score)
-        scan.files_scanned = files_scanned
+        scan.files_scanned = len(files)
         db.commit()
 
         if auto_explain:
@@ -72,7 +92,7 @@ def _run_scan_job(scan_id: str, source_dir: str, auto_explain: bool) -> None:
             db.refresh(scan)
             for vuln in scan.vulnerabilities:
                 try:
-                    result = ai_explain(vuln)
+                    result = ai_explain(db, vuln)
                     vuln.ai_explanation = result["explanation"]
                     vuln.ai_impact = result["impact"]
                     vuln.ai_attack_scenario = result["attack_scenario"]

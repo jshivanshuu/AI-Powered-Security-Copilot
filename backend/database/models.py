@@ -2,7 +2,7 @@ import enum
 import uuid
 from datetime import datetime
 
-from sqlalchemy import Boolean, DateTime, Enum, Float, ForeignKey, Integer, String, Text
+from sqlalchemy import Boolean, DateTime, Enum, Float, ForeignKey, Integer, String, Text, UniqueConstraint
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 
 from database.db import Base
@@ -110,3 +110,24 @@ class Vulnerability(Base):
     created_at: Mapped[datetime] = mapped_column(DateTime, default=datetime.utcnow)
 
     scan: Mapped["Scan"] = relationship(back_populates="vulnerabilities")
+
+
+class AIExplanationCache(Base):
+    """Explanations keyed by (rule_id, code_hash) so identical findings — the
+    same rule matching the same code, whether in one file or a hundred, in
+    this scan or a later one — are explained by the model once."""
+
+    __tablename__ = "ai_explanation_cache"
+    __table_args__ = (UniqueConstraint("rule_id", "code_hash", name="uq_explanation_cache_rule_code"),)
+
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=_uuid)
+    rule_id: Mapped[str] = mapped_column(String(128), nullable=False)
+    code_hash: Mapped[str] = mapped_column(String(64), nullable=False)
+
+    explanation: Mapped[str] = mapped_column(Text, nullable=False)
+    impact: Mapped[str] = mapped_column(Text, nullable=False)
+    attack_scenario: Mapped[str] = mapped_column(Text, nullable=False)
+    remediation_summary: Mapped[str] = mapped_column(Text, nullable=False)
+    remediation_code: Mapped[str] = mapped_column(Text, nullable=False)
+
+    created_at: Mapped[datetime] = mapped_column(DateTime, default=datetime.utcnow)

@@ -3,7 +3,7 @@ AI-Powered Security Copilot is a full-stack security analysis platform that scan
 
 ## Project structure
 
-- `backend/` — FastAPI service: project/scan/vulnerability APIs, a built-in + Bandit static scanner, and Claude-powered explanations. See `backend/requirements.txt` and `backend/.env.example`.
+- `backend/` — FastAPI service: project/scan/vulnerability APIs, a built-in + Bandit + Semgrep static scanner, and Gemini-powered explanations. See `backend/requirements.txt` and `backend/.env.example`.
 - `frontend/` — React (Vite) dashboard: create projects, upload code or a GitHub URL, run scans, and review findings with AI explanations. See `frontend/.env.example`.
 
 ## Getting started
@@ -12,7 +12,7 @@ AI-Powered Security Copilot is a full-stack security analysis platform that scan
 
 ```bash
 cd backend
-cp .env.example .env   # set DATABASE_URL and ANTHROPIC_API_KEY
+cp .env.example .env   # set DATABASE_URL and GEMINI_API_KEY
 pip install -r requirements.txt
 uvicorn main:app --reload
 ```

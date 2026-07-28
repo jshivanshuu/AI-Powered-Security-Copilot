@@ -4,16 +4,48 @@ import re
 import shutil
 import subprocess
 import sys
+import tempfile
 from dataclasses import dataclass
+from functools import lru_cache
 from pathlib import Path
 
+import yaml
+
+from app.config import get_settings
 from database.models import Severity
-from utils.file_handler import list_source_files
+from utils.file_handler import IGNORED_DIR_NAMES, list_source_files
 from utils.logger import get_logger
 
 logger = get_logger(__name__)
+settings = get_settings()
 
 SEMGREP_RULES_PATH = Path(__file__).resolve().parent.parent / "semgrep_rules" / "security_rules.yml"
+
+CONTEXT_LINES = 5  # lines of context before/after a finding, each side
+MAX_SNIPPET_CHARS = 2000
+
+# Extensions -> the Semgrep language id(s) they represent, for language-aware
+# rule filtering. Only languages that get their own AST-parsed rule set need
+# an entry here — "generic" (regex/path) rules always run regardless.
+EXTENSION_LANGUAGE_MAP: dict[str, str] = {
+    ".py": "python",
+    ".js": "javascript",
+    ".jsx": "javascript",
+    ".mjs": "javascript",
+    ".cjs": "javascript",
+    ".ts": "typescript",
+    ".tsx": "typescript",
+    ".java": "java",
+    ".go": "go",
+    ".rb": "ruby",
+    ".php": "php",
+    ".c": "c",
+    ".h": "c",
+    ".cpp": "cpp",
+    ".hpp": "cpp",
+    ".cc": "cpp",
+    ".cs": "csharp",
+}
 
 
 @dataclass
@@ -116,6 +148,73 @@ def _matching_rules(extension: str) -> list[_Rule]:
     return [r for r in RULES if r.extensions is None or extension in r.extensions]
 
 
+def _read_context(file_path: Path, line_number: int, context: int = CONTEXT_LINES) -> str:
+    """Read ~2*context+1 lines around line_number from disk, so every finding
+    — regardless of which engine produced it — carries a consistent, useful
+    window of surrounding code instead of a single bare line. This is what
+    both the vulnerability-detail page and the AI prompt (which sends
+    code_snippet verbatim) end up showing."""
+    try:
+        lines = file_path.read_text(encoding="utf-8", errors="ignore").splitlines()
+    except OSError:
+        return ""
+
+    if line_number <= 0 or not lines:
+        return ""
+
+    start = max(0, line_number - 1 - context)
+    end = min(len(lines), line_number + context)
+    width = len(str(end))
+    numbered = [f"{i + 1:>{width}} {lines[i]}" for i in range(start, end)]
+    snippet = "\n".join(numbered)
+    return snippet[:MAX_SNIPPET_CHARS]
+
+
+def _detect_languages(files: list[Path]) -> set[str]:
+    languages: set[str] = set()
+    for f in files:
+        lang = EXTENSION_LANGUAGE_MAP.get(f.suffix.lower())
+        if lang:
+            languages.add(lang)
+    return languages
+
+
+@lru_cache
+def _load_rules_yaml() -> dict:
+    with SEMGREP_RULES_PATH.open("r", encoding="utf-8") as f:
+        return yaml.safe_load(f)
+
+
+def _filtered_rules_path(languages: set[str]) -> Path | None:
+    """Write a temp Semgrep config containing only rules relevant to the
+    languages actually present in this repo (plus 'generic' rules, which are
+    cheap regex/path checks rather than full-AST parses). Returns None if the
+    filtered set is empty, so the caller can skip invoking Semgrep entirely."""
+    try:
+        raw = _load_rules_yaml()
+    except (OSError, yaml.YAMLError) as exc:
+        logger.warning("Could not load Semgrep rules file: %s", exc)
+        return None
+
+    keep_languages = languages | {"generic"}
+    filtered = [
+        rule
+        for rule in raw.get("rules", [])
+        if set(rule.get("languages", [])) & keep_languages
+    ]
+    if not filtered:
+        return None
+
+    tmp = tempfile.NamedTemporaryFile(
+        mode="w", suffix=".yml", prefix="semgrep_rules_", delete=False, encoding="utf-8"
+    )
+    try:
+        yaml.safe_dump({"rules": filtered}, tmp)
+    finally:
+        tmp.close()
+    return Path(tmp.name)
+
+
 def _run_builtin_scan(files: list[Path], root_dir: Path) -> list[Finding]:
     findings: list[Finding] = []
     for file_path in files:
@@ -127,11 +226,9 @@ def _run_builtin_scan(files: list[Path], root_dir: Path) -> list[Finding]:
         except OSError:
             continue
 
-        lines = text.splitlines()
         for rule in rules:
             for match in rule.pattern.finditer(text):
                 line_number = text.count("\n", 0, match.start()) + 1
-                snippet = lines[line_number - 1].strip() if line_number <= len(lines) else ""
                 findings.append(
                     Finding(
                         rule_id=rule.rule_id,
@@ -140,7 +237,7 @@ def _run_builtin_scan(files: list[Path], root_dir: Path) -> list[Finding]:
                         owasp_category=rule.owasp_category,
                         file_path=str(file_path.relative_to(root_dir)),
                         line_number=line_number,
-                        code_snippet=snippet[:500],
+                        code_snippet=_read_context(file_path, line_number),
                         description=rule.description,
                         source="builtin",
                     )
@@ -155,15 +252,30 @@ _BANDIT_SEVERITY_MAP = {
 }
 
 
-def _run_bandit_scan(root_dir: Path) -> list[Finding]:
+def _bandit_exclude_arg() -> str:
+    return ",".join(f"*/{name}/*" for name in sorted(IGNORED_DIR_NAMES))
+
+
+def _run_bandit_scan(root_dir: Path, files: list[Path]) -> list[Finding]:
     """Run Bandit against Python sources. Returns [] if bandit is unavailable or fails."""
-    has_python_files = any(root_dir.rglob("*.py"))
+    has_python_files = any(f.suffix.lower() == ".py" for f in files)
     if not has_python_files:
         return []
 
     try:
         result = subprocess.run(
-            [sys.executable, "-m", "bandit", "-r", str(root_dir), "-f", "json", "-q"],
+            [
+                sys.executable,
+                "-m",
+                "bandit",
+                "-r",
+                str(root_dir),
+                "-x",
+                _bandit_exclude_arg(),
+                "-f",
+                "json",
+                "-q",
+            ],
             capture_output=True,
             text=True,
             timeout=180,
@@ -192,6 +304,7 @@ def _run_bandit_scan(root_dir: Path) -> list[Finding]:
         except ValueError:
             rel_path = str(file_path)
 
+        line_number = issue.get("line_number", 0)
         findings.append(
             Finding(
                 rule_id=f"BANDIT-{issue.get('test_id', 'UNKNOWN')}",
@@ -199,8 +312,8 @@ def _run_bandit_scan(root_dir: Path) -> list[Finding]:
                 severity=severity,
                 owasp_category="A03:2021-Injection",
                 file_path=rel_path,
-                line_number=issue.get("line_number", 0),
-                code_snippet=(issue.get("code", "") or "").strip()[:500],
+                line_number=line_number,
+                code_snippet=_read_context(file_path, line_number) or (issue.get("code", "") or "").strip()[:MAX_SNIPPET_CHARS],
                 description=issue.get("issue_text", ""),
                 source="bandit",
             )
@@ -235,31 +348,44 @@ def _semgrep_command() -> list[str] | None:
     return None
 
 
-def _run_semgrep_scan(root_dir: Path) -> list[Finding]:
+def _semgrep_jobs() -> int:
+    return settings.SEMGREP_JOBS or os.cpu_count() or 4
+
+
+def _run_semgrep_scan(root_dir: Path, files: list[Path]) -> list[Finding]:
     """Run our custom Semgrep rule pack (SQLi, XSS, command injection, path
     traversal, SSRF, XXE, hardcoded secrets, weak auth, unsafe file ops,
-    insecure deserialization, dangerous function calls). Returns [] if
-    Semgrep or the rule pack isn't available, rather than failing the scan."""
-    if not SEMGREP_RULES_PATH.exists():
-        logger.warning("Semgrep rules file not found at %s — skipping semgrep scan", SEMGREP_RULES_PATH)
-        return []
-
+    insecure deserialization, dangerous function calls) — filtered down to
+    the languages actually present in this repo, and skipping the same
+    noisy/vendor directories the rest of the pipeline ignores. Returns [] if
+    Semgrep, the rule pack, or a matching language isn't available, rather
+    than failing the scan."""
     command = _semgrep_command()
     if command is None:
         logger.warning("Semgrep is not installed — skipping semgrep scan")
         return []
 
+    languages = _detect_languages(files)
+    rules_path = _filtered_rules_path(languages)
+    if rules_path is None:
+        logger.info("No Semgrep rules match the languages in this repo (%s) — skipping", languages or "none detected")
+        return []
+
     try:
+        exclude_args = [f"--exclude={name}" for name in sorted(IGNORED_DIR_NAMES)]
         result = subprocess.run(
             [
                 *command,
                 "--config",
-                str(SEMGREP_RULES_PATH),
+                str(rules_path),
                 "--json",
                 "--quiet",
+                "--jobs",
+                str(_semgrep_jobs()),
                 "--timeout",
                 "120",
                 "--no-git-ignore",
+                *exclude_args,
                 str(root_dir),
             ],
             capture_output=True,
@@ -270,6 +396,8 @@ def _run_semgrep_scan(root_dir: Path) -> list[Finding]:
     except subprocess.TimeoutExpired:
         logger.warning("Semgrep scan timed out — skipping")
         return []
+    finally:
+        rules_path.unlink(missing_ok=True)
 
     if not result.stdout:
         logger.warning("Semgrep produced no output: %s", (result.stderr or "").strip()[:500])
@@ -304,6 +432,7 @@ def _run_semgrep_scan(root_dir: Path) -> list[Finding]:
         if len(title) > 140:
             title = title[:137] + "..."
 
+        line_number = res.get("start", {}).get("line", 0)
         findings.append(
             Finding(
                 rule_id=f"SEMGREP-{local_rule_id}",
@@ -311,8 +440,8 @@ def _run_semgrep_scan(root_dir: Path) -> list[Finding]:
                 severity=severity,
                 owasp_category=metadata.get("owasp"),
                 file_path=rel_path,
-                line_number=res.get("start", {}).get("line", 0),
-                code_snippet=(extra.get("lines", "") or "").strip()[:500],
+                line_number=line_number,
+                code_snippet=_read_context(file_path, line_number) or (extra.get("lines", "") or "").strip()[:MAX_SNIPPET_CHARS],
                 description=message,
                 source="semgrep",
             )
@@ -320,13 +449,32 @@ def _run_semgrep_scan(root_dir: Path) -> list[Finding]:
     return findings
 
 
+def run_builtin_scan(source_dir: Path, files: list[Path] | None = None) -> list[Finding]:
+    files = files if files is not None else list_source_files(source_dir)
+    return _run_builtin_scan(files, source_dir)
+
+
+def run_bandit_scan(source_dir: Path, files: list[Path] | None = None) -> list[Finding]:
+    files = files if files is not None else list_source_files(source_dir)
+    return _run_bandit_scan(source_dir, files)
+
+
+def run_semgrep_scan(source_dir: Path, files: list[Path] | None = None) -> list[Finding]:
+    files = files if files is not None else list_source_files(source_dir)
+    return _run_semgrep_scan(source_dir, files)
+
+
 def run_scan(source_dir: Path) -> tuple[list[Finding], int]:
-    """Scan a project's source tree and return (findings, files_scanned_count)."""
+    """Scan a project's source tree with every engine and return
+    (findings, files_scanned_count). Convenience wrapper for callers that
+    don't need incremental/per-engine results — the scan API itself calls
+    run_builtin_scan/run_bandit_scan/run_semgrep_scan directly so it can
+    persist findings as each engine finishes."""
     files = list_source_files(source_dir)
     logger.info("Scanning %d source files under %s", len(files), source_dir)
 
-    findings = _run_builtin_scan(files, source_dir)
-    findings.extend(_run_bandit_scan(source_dir))
-    findings.extend(_run_semgrep_scan(source_dir))
+    findings = run_builtin_scan(source_dir, files)
+    findings.extend(run_bandit_scan(source_dir, files))
+    findings.extend(run_semgrep_scan(source_dir, files))
 
     return findings, len(files)
