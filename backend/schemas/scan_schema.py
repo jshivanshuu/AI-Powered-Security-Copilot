@@ -18,6 +18,8 @@ class ScanOut(BaseModel):
     security_score: float | None
     risk_level: str | None
     files_scanned: int
+    auto_explain: bool
+    current_stage: str | None
     error_message: str | None
     started_at: datetime
     completed_at: datetime | None

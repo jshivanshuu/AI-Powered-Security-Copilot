@@ -33,6 +33,7 @@ export const getScanSummary = (scanId) => unwrap(client.get(`/api/scans/${scanId
 export const triggerScan = (projectId, autoExplain = false) =>
   unwrap(client.post(`/api/projects/${projectId}/scan`, { auto_explain: autoExplain }));
 export const scanReportUrl = (scanId) => `${API_URL}/api/scans/${scanId}/report`;
+export const deleteScan = (scanId) => unwrap(client.delete(`/api/scans/${scanId}`));
 
 // Vulnerabilities
 export const listVulnerabilities = (scanId, severity) =>
@@ -41,6 +42,7 @@ export const listVulnerabilities = (scanId, severity) =>
       params: severity ? { severity } : undefined,
     })
   );
+export const getVulnerability = (vulnId) => unwrap(client.get(`/api/vulnerabilities/${vulnId}`));
 export const explainVulnerability = (vulnId) =>
   unwrap(client.post(`/api/vulnerabilities/${vulnId}/explain`));
 export const explainAllVulnerabilities = (scanId) =>

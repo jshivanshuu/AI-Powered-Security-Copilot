@@ -2,7 +2,7 @@ import enum
 import uuid
 from datetime import datetime
 
-from sqlalchemy import DateTime, Enum, Float, ForeignKey, Integer, String, Text
+from sqlalchemy import Boolean, DateTime, Enum, Float, ForeignKey, Integer, String, Text
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 
 from database.db import Base
@@ -22,6 +22,13 @@ class ScanStatus(str, enum.Enum):
     RUNNING = "running"
     COMPLETED = "completed"
     FAILED = "failed"
+
+
+class ScanStage(str, enum.Enum):
+    STATIC_ANALYSIS = "static_analysis"
+    SCORING = "scoring"
+    AI_ANALYSIS = "ai_analysis"
+    REPORT_READY = "report_ready"
 
 
 class Severity(str, enum.Enum):
@@ -64,6 +71,8 @@ class Scan(Base):
     security_score: Mapped[float | None] = mapped_column(Float, nullable=True)
     risk_level: Mapped[str | None] = mapped_column(String(32), nullable=True)
     files_scanned: Mapped[int] = mapped_column(Integer, default=0)
+    auto_explain: Mapped[bool] = mapped_column(Boolean, default=False)
+    current_stage: Mapped[str | None] = mapped_column(String(32), nullable=True)
     error_message: Mapped[str | None] = mapped_column(Text, nullable=True)
     started_at: Mapped[datetime] = mapped_column(DateTime, default=datetime.utcnow)
     completed_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)

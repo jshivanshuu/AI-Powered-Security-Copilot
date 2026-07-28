@@ -9,7 +9,7 @@ export default function NotFoundPage() {
       message="The page you're looking for doesn't exist."
       action={
         <Link className="btn btn-primary" to="/">
-          Back to projects
+          Back home
         </Link>
       }
     />

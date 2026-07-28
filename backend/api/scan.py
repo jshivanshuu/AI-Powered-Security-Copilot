@@ -8,7 +8,7 @@ from sqlalchemy.orm import Session
 
 from app.config import get_settings
 from database.db import SessionLocal, get_db
-from database.models import Project, Scan, ScanStatus, Vulnerability
+from database.models import Project, Scan, ScanStage, ScanStatus, Vulnerability
 from schemas.scan_schema import ScanCreate, ScanOut, ScanSummary
 from services import scanner_service, scoring_service
 from services.ai_service import AIServiceError, explain_vulnerability as ai_explain
@@ -27,6 +27,7 @@ def _run_scan_job(scan_id: str, source_dir: str, auto_explain: bool) -> None:
             return
 
         scan.status = ScanStatus.RUNNING
+        scan.current_stage = ScanStage.STATIC_ANALYSIS.value
         db.commit()
 
         try:
@@ -56,15 +57,18 @@ def _run_scan_job(scan_id: str, source_dir: str, auto_explain: bool) -> None:
         ]
         db.add_all(vulnerabilities)
 
+        scan.current_stage = ScanStage.SCORING.value
+        db.commit()
+
         score = scoring_service.compute_security_score(vulnerabilities)
         scan.security_score = score
         scan.risk_level = scoring_service.risk_level_for_score(score)
         scan.files_scanned = files_scanned
-        scan.status = ScanStatus.COMPLETED
-        scan.completed_at = datetime.utcnow()
         db.commit()
 
         if auto_explain:
+            scan.current_stage = ScanStage.AI_ANALYSIS.value
+            db.commit()
             db.refresh(scan)
             for vuln in scan.vulnerabilities:
                 try:
@@ -78,6 +82,11 @@ def _run_scan_job(scan_id: str, source_dir: str, auto_explain: bool) -> None:
                     db.commit()
                 except AIServiceError as exc:
                     logger.warning("Auto-explain skipped for %s: %s", vuln.id, exc)
+
+        scan.current_stage = ScanStage.REPORT_READY.value
+        scan.status = ScanStatus.COMPLETED
+        scan.completed_at = datetime.utcnow()
+        db.commit()
     finally:
         db.close()
 
@@ -98,7 +107,7 @@ def trigger_scan(
             detail="Project has no source code yet — upload a file or provide a repo_url first",
         )
 
-    scan = Scan(project_id=project.id, status=ScanStatus.PENDING)
+    scan = Scan(project_id=project.id, status=ScanStatus.PENDING, auto_explain=payload.auto_explain)
     db.add(scan)
     db.commit()
     db.refresh(scan)
@@ -132,6 +141,15 @@ def get_scan_summary(scan_id: str, db: Session = Depends(get_db)):
         raise HTTPException(status_code=404, detail="Scan not found")
     counts = scoring_service.summarize_counts(scan.vulnerabilities)
     return ScanSummary(**counts)
+
+
+@router.delete("/scans/{scan_id}", status_code=204)
+def delete_scan(scan_id: str, db: Session = Depends(get_db)):
+    scan = db.query(Scan).filter(Scan.id == scan_id).first()
+    if not scan:
+        raise HTTPException(status_code=404, detail="Scan not found")
+    db.delete(scan)
+    db.commit()
 
 
 @router.get("/scans/{scan_id}/report")

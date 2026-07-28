@@ -2,6 +2,7 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import { Link, useNavigate, useParams } from "react-router-dom";
 import {
   deleteProject,
+  deleteScan,
   getProject,
   listScans,
   triggerScan,
@@ -15,7 +16,7 @@ import { formatDate, riskLevelMeta, scoreColor, timeAgo } from "../utils/format.
 
 const ACTIVE_STATUSES = new Set(["pending", "running"]);
 
-export default function ProjectDetailPage() {
+export default function ScanHistoryPage() {
   const { projectId } = useParams();
   const navigate = useNavigate();
 
@@ -75,22 +76,40 @@ export default function ProjectDetailPage() {
     setScanning(true);
     setError(null);
     try {
-      await triggerScan(projectId, autoExplain);
-      loadScans();
+      const scan = await triggerScan(projectId, autoExplain);
+      navigate(`/projects/${projectId}/scans/${scan.id}/progress`);
     } catch (e) {
       setError(e.message);
-    } finally {
       setScanning(false);
     }
   };
 
-  const handleDelete = async () => {
+  const handleDeleteProject = async () => {
     if (!window.confirm(`Delete project "${project.name}"? This cannot be undone.`)) return;
     try {
       await deleteProject(projectId);
-      navigate("/");
+      navigate("/projects");
     } catch (e) {
       setError(e.message);
+    }
+  };
+
+  const handleDeleteScan = async (e, scanId) => {
+    e.stopPropagation();
+    if (!window.confirm("Delete this scan and all of its findings? This cannot be undone.")) return;
+    try {
+      await deleteScan(scanId);
+      loadScans();
+    } catch (err) {
+      setError(err.message);
+    }
+  };
+
+  const openScan = (scan) => {
+    if (ACTIVE_STATUSES.has(scan.status)) {
+      navigate(`/projects/${projectId}/scans/${scan.id}/progress`);
+    } else {
+      navigate(`/projects/${projectId}/scans/${scan.id}`);
     }
   };
 
@@ -107,7 +126,7 @@ export default function ProjectDetailPage() {
   return (
     <div>
       <div className="breadcrumbs">
-        <Link to="/">Projects</Link> / {project.name}
+        <Link to="/projects">Projects</Link> / {project.name}
       </div>
 
       <div className="page-header">
@@ -123,8 +142,8 @@ export default function ProjectDetailPage() {
           <button className="btn btn-primary" onClick={handleScan} disabled={!project.source_path || scanning}>
             {scanning ? "Starting…" : "▶ Run new scan"}
           </button>
-          <button className="btn btn-danger" onClick={handleDelete}>
-            Delete
+          <button className="btn btn-danger" onClick={handleDeleteProject}>
+            Delete project
           </button>
         </div>
       </div>
@@ -188,7 +207,7 @@ export default function ProjectDetailPage() {
               </thead>
               <tbody>
                 {scans.map((s) => (
-                  <tr key={s.id} className="vuln-row" onClick={() => navigate(`/projects/${projectId}/scans/${s.id}`)}>
+                  <tr key={s.id} className="vuln-row" onClick={() => openScan(s)}>
                     <td>
                       {formatDate(s.started_at)}
                       <div style={{ fontSize: 11, color: "var(--text-muted)" }}>{timeAgo(s.started_at)}</div>
@@ -201,7 +220,14 @@ export default function ProjectDetailPage() {
                     </td>
                     <td>{s.risk_level ? riskLevelMeta(s.risk_level).label : "—"}</td>
                     <td>{s.files_scanned}</td>
-                    <td style={{ color: "var(--text-muted)" }}>View →</td>
+                    <td style={{ display: "flex", gap: 12, alignItems: "center", justifyContent: "flex-end" }}>
+                      <span style={{ color: "var(--text-muted)" }}>
+                        {ACTIVE_STATUSES.has(s.status) ? "View progress →" : "Reopen →"}
+                      </span>
+                      <button className="btn btn-danger btn-sm" onClick={(e) => handleDeleteScan(e, s.id)}>
+                        Delete
+                      </button>
+                    </td>
                   </tr>
                 ))}
               </tbody>
