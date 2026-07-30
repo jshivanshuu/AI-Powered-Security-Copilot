@@ -136,6 +136,92 @@ class RepositoryMetadata(Base):
     scan: Mapped["Scan"] = relationship(back_populates="repository_metadata")
 
 
+class RepositoryFile(Base):
+    __tablename__ = "repository_files"
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=_uuid)
+    scan_id: Mapped[str] = mapped_column(String(36), ForeignKey("scans.id"), nullable=False, index=True)
+    path: Mapped[str] = mapped_column(String(1024), nullable=False)
+    language: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    category: Mapped[str] = mapped_column(String(64), default="source")
+    extension: Mapped[str] = mapped_column(String(32), default="")
+    lines_of_code: Mapped[int] = mapped_column(Integer, default=0)
+    size_bytes: Mapped[int] = mapped_column(Integer, default=0)
+    content_hash: Mapped[str] = mapped_column(String(64), default="")
+
+
+class RepositorySymbol(Base):
+    """Language-agnostic function/class/method intermediate representation."""
+    __tablename__ = "repository_symbols"
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=_uuid)
+    scan_id: Mapped[str] = mapped_column(String(36), ForeignKey("scans.id"), nullable=False, index=True)
+    file_path: Mapped[str] = mapped_column(String(1024), nullable=False)
+    kind: Mapped[str] = mapped_column(String(32), nullable=False)
+    name: Mapped[str] = mapped_column(String(255), nullable=False)
+    qualified_name: Mapped[str] = mapped_column(String(512), default="")
+    line_number: Mapped[int] = mapped_column(Integer, default=0)
+    metadata_json: Mapped[str] = mapped_column(Text, default="{}")
+
+
+class RepositoryImport(Base):
+    __tablename__ = "repository_imports"
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=_uuid)
+    scan_id: Mapped[str] = mapped_column(String(36), ForeignKey("scans.id"), nullable=False, index=True)
+    file_path: Mapped[str] = mapped_column(String(1024), nullable=False)
+    module: Mapped[str] = mapped_column(String(512), nullable=False)
+    symbols: Mapped[str] = mapped_column(Text, default="[]")
+    is_local: Mapped[bool] = mapped_column(Boolean, default=False)
+
+
+class RepositoryRoute(Base):
+    __tablename__ = "repository_routes"
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=_uuid)
+    scan_id: Mapped[str] = mapped_column(String(36), ForeignKey("scans.id"), nullable=False, index=True)
+    file_path: Mapped[str] = mapped_column(String(1024), nullable=False)
+    path: Mapped[str] = mapped_column(String(512), nullable=False)
+    methods: Mapped[str] = mapped_column(Text, default="[]")
+    handler: Mapped[str | None] = mapped_column(String(255), nullable=True)
+    line_number: Mapped[int] = mapped_column(Integer, default=0)
+
+
+class RepositoryDependency(Base):
+    __tablename__ = "repository_dependencies"
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=_uuid)
+    scan_id: Mapped[str] = mapped_column(String(36), ForeignKey("scans.id"), nullable=False, index=True)
+    manifest_path: Mapped[str] = mapped_column(String(1024), nullable=False)
+    name: Mapped[str] = mapped_column(String(255), nullable=False)
+    version: Mapped[str | None] = mapped_column(String(128), nullable=True)
+    ecosystem: Mapped[str] = mapped_column(String(64), default="unknown")
+
+
+class RepositoryConfiguration(Base):
+    __tablename__ = "repository_configurations"
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=_uuid)
+    scan_id: Mapped[str] = mapped_column(String(36), ForeignKey("scans.id"), nullable=False, index=True)
+    file_path: Mapped[str] = mapped_column(String(1024), nullable=False)
+    key: Mapped[str] = mapped_column(String(255), nullable=False)
+    value_type: Mapped[str] = mapped_column(String(64), default="string")
+    line_number: Mapped[int] = mapped_column(Integer, default=0)
+
+
+class RepositoryKnowledge(Base):
+    __tablename__ = "repository_knowledge"
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=_uuid)
+    scan_id: Mapped[str] = mapped_column(String(36), ForeignKey("scans.id"), unique=True, nullable=False)
+    schema_version: Mapped[str] = mapped_column(String(32), default="1.0")
+    knowledge_object: Mapped[str] = mapped_column(Text, default="{}")
+    created_at: Mapped[datetime] = mapped_column(DateTime, default=datetime.utcnow)
+
+
+class RepositoryStatistics(Base):
+    __tablename__ = "repository_statistics"
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=_uuid)
+    scan_id: Mapped[str] = mapped_column(String(36), ForeignKey("scans.id"), unique=True, nullable=False)
+    total_files: Mapped[int] = mapped_column(Integer, default=0)
+    lines_of_code: Mapped[int] = mapped_column(Integer, default=0)
+    repository_size_bytes: Mapped[int] = mapped_column(Integer, default=0)
+    language_distribution: Mapped[str] = mapped_column(Text, default="{}")
+
+
 class _SpecializedFinding:
     id: Mapped[str] = mapped_column(String(36), primary_key=True, default=_uuid)
     @declared_attr

@@ -10,9 +10,9 @@ from sqlalchemy.orm import Session
 from app.config import get_settings
 from database.db import SessionLocal, get_db
 from database.models import (ConfigurationFinding, DependencyFinding, Project, RepositoryMetadata,
-                             Scan, ScanStage, ScanStatus, SecretFinding, Vulnerability)
+                             RepositoryKnowledge, Scan, ScanStage, ScanStatus, SecretFinding, Vulnerability)
 from schemas.scan_schema import RepositoryOverview, ScanCreate, ScanOut, ScanSummary
-from services import repository_analysis_service, scanner_service, scoring_service, specialist_scanner_service
+from services import repository_analysis_service, repository_context_service, scanner_service, scoring_service, specialist_scanner_service
 from services.ai_service import AIServiceError, explain_vulnerability as ai_explain
 from utils.file_handler import list_source_files
 from utils.logger import get_logger
@@ -90,6 +90,7 @@ def _run_scan_job(scan_id: str, source_dir: str, auto_explain: bool) -> None:
             metadata = repository_analysis_service.analyze_repository(source_path)
             db.add(RepositoryMetadata(scan_id=scan.id, **{k: repository_analysis_service.json_value(v) for k, v in metadata.items() if k not in {"total_files", "lines_of_code"}}, total_files=metadata["total_files"], lines_of_code=metadata["lines_of_code"]))
             db.commit()
+            repository_context_service.build_and_store(db, scan.id, source_path)
             files = list_source_files(source_path)
             scan.current_stage = ScanStage.PARALLEL_ANALYSIS.value
             db.commit()
@@ -108,6 +109,7 @@ def _run_scan_job(scan_id: str, source_dir: str, auto_explain: bool) -> None:
             scan.current_stage = ScanStage.AGGREGATION.value
             db.commit()
             all_vulnerabilities = _persist_findings(db, scan, raw_findings)
+            repository_context_service.enrich_with_findings(db, scan.id)
         except Exception as exc:  # noqa: BLE001 - surface any scan failure on the record
             logger.exception("Scan %s failed", scan_id)
             scan.status = ScanStatus.FAILED
@@ -210,6 +212,15 @@ def get_repository_overview(scan_id: str, db: Session = Depends(get_db)):
     return RepositoryOverview(languages=json.loads(metadata.languages), frameworks=json.loads(metadata.frameworks),
         entry_points=json.loads(metadata.entry_points), config_files=json.loads(metadata.config_files), dependency_files=json.loads(metadata.dependency_files), project_structure=json.loads(metadata.project_structure), total_files=metadata.total_files, lines_of_code=metadata.lines_of_code,
         secret_count=db.query(SecretFinding).filter(SecretFinding.scan_id == scan_id).count(), dependency_count=db.query(DependencyFinding).filter(DependencyFinding.scan_id == scan_id).count(), configuration_count=db.query(ConfigurationFinding).filter(ConfigurationFinding.scan_id == scan_id).count())
+
+
+@router.get("/scans/{scan_id}/knowledge")
+def get_repository_knowledge(scan_id: str, db: Session = Depends(get_db)):
+    """The canonical Repository Knowledge Object for RAG, AI, and MCP consumers."""
+    knowledge = db.query(RepositoryKnowledge).filter(RepositoryKnowledge.scan_id == scan_id).first()
+    if not knowledge:
+        raise HTTPException(status_code=404, detail="Repository context is not available yet")
+    return json.loads(knowledge.knowledge_object)
 
 
 @router.get("/scans/{scan_id}/specialized-findings/{kind}")
