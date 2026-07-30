@@ -5,6 +5,7 @@ import {
   getProject,
   getScan,
   getScanSummary,
+  getRepositoryOverview,
   listVulnerabilities,
   scanReportUrl,
 } from "../api/client.js";
@@ -27,6 +28,7 @@ export default function ScanDashboardPage() {
   const [scan, setScan] = useState(null);
   const [summary, setSummary] = useState(null);
   const [vulns, setVulns] = useState(null);
+  const [overview, setOverview] = useState(null);
   const [error, setError] = useState(null);
   const [severityFilter, setSeverityFilter] = useState(null);
   const [categoryFilter, setCategoryFilter] = useState("");
@@ -51,13 +53,15 @@ export default function ScanDashboardPage() {
       .then(setVulns)
       .catch((e) => setError(e.message));
   }, [scanId]);
+  const loadOverview = useCallback(() => getRepositoryOverview(scanId).then(setOverview).catch(() => {}), [scanId]);
 
   useEffect(() => {
     loadProject();
     loadScan();
     loadSummary();
     loadVulns();
-  }, [loadProject, loadScan, loadSummary, loadVulns]);
+    loadOverview();
+  }, [loadProject, loadScan, loadSummary, loadVulns, loadOverview]);
 
   // Poll while the scan itself is still running.
   useEffect(() => {
@@ -67,6 +71,7 @@ export default function ScanDashboardPage() {
         loadScan();
         loadSummary();
         loadVulns();
+        loadOverview();
       }, 2500);
     }
     if (!active && pollRef.current) {
@@ -79,7 +84,7 @@ export default function ScanDashboardPage() {
         pollRef.current = null;
       }
     };
-  }, [scan, loadScan, loadSummary, loadVulns]);
+  }, [scan, loadScan, loadSummary, loadVulns, loadOverview]);
 
   const handleExplainAll = async () => {
     setExplainAllLoading(true);
@@ -176,6 +181,36 @@ export default function ScanDashboardPage() {
             <div className="card-title">Security score</div>
             <Meter score={scan.security_score} riskLevel={scan.risk_level} />
           </div>
+
+          {overview && (
+            <>
+              <div className="stat-row" style={{ marginTop: 16 }}>
+                <StatTile label="Repository files" value={overview.total_files} />
+                <StatTile label="Lines of code" value={overview.lines_of_code} />
+                <StatTile label="Secrets exposed" value={overview.secret_count} color="var(--status-critical)" />
+                <StatTile label="Dependency risks" value={overview.dependency_count} color="var(--status-warning)" />
+                <StatTile label="Configuration issues" value={overview.configuration_count} />
+              </div>
+              <div className="grid grid-cols-2" style={{ marginBottom: 16 }}>
+                <div className="card" style={{ margin: 0 }}>
+                  <div className="card-title">Repository overview</div>
+                  <p className="overview-line"><b>Languages:</b> {overview.languages.join(", ") || "Not detected"}</p>
+                  <p className="overview-line"><b>Frameworks:</b> {overview.frameworks.join(", ") || "Not detected"}</p>
+                  <p className="overview-line"><b>Entry points:</b> {overview.entry_points.join(", ") || "Not detected"}</p>
+                </div>
+                <div className="card" style={{ margin: 0 }}>
+                  <div className="card-title">Assessment coverage</div>
+                  <p className="overview-line">Static analysis, secret detection, dependency hygiene, and configuration security run in parallel.</p>
+                  <p className="overview-line"><b>Manifests:</b> {overview.dependency_files.join(", ") || "None found"}</p>
+                </div>
+              </div>
+              <div className="assessment-links">
+                <Link className="btn btn-sm" to={`/projects/${projectId}/scans/${scanId}/dependencies`}>Dependency analysis</Link>
+                <Link className="btn btn-sm" to={`/projects/${projectId}/scans/${scanId}/secrets`}>Secret management</Link>
+                <Link className="btn btn-sm" to={`/projects/${projectId}/scans/${scanId}/configuration`}>Configuration security</Link>
+              </div>
+            </>
+          )}
 
           {summary && (
             <div className="stat-row" style={{ marginTop: 16 }}>

@@ -7,6 +7,7 @@ import ScanProgressPage from "./pages/ScanProgressPage.jsx";
 import ScanDashboardPage from "./pages/ScanDashboardPage.jsx";
 import VulnerabilityDetailPage from "./pages/VulnerabilityDetailPage.jsx";
 import NotFoundPage from "./pages/NotFoundPage.jsx";
+import SpecializedFindingsPage from "./pages/SpecializedFindingsPage.jsx";
 
 export default function App() {
   return (
@@ -17,6 +18,7 @@ export default function App() {
         <Route path="/projects/:projectId" element={<ScanHistoryPage />} />
         <Route path="/projects/:projectId/scans/:scanId/progress" element={<ScanProgressPage />} />
         <Route path="/projects/:projectId/scans/:scanId" element={<ScanDashboardPage />} />
+        <Route path="/projects/:projectId/scans/:scanId/:kind" element={<SpecializedFindingsPage />} />
         <Route
           path="/projects/:projectId/scans/:scanId/vulnerabilities/:vulnId"
           element={<VulnerabilityDetailPage />}

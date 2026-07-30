@@ -1,5 +1,7 @@
 const BASE_STEPS = [
-  { key: "static_analysis", label: "Static code analysis", detail: "Running built-in rules, Bandit, and Semgrep against the source" },
+  { key: "repository_analysis", label: "Repository analysis", detail: "Detecting languages, frameworks, entry points, and manifests" },
+  { key: "parallel_analysis", label: "Parallel security analysis", detail: "Running static, secret, dependency, and configuration engines" },
+  { key: "aggregation", label: "Finding aggregation", detail: "Normalizing, de-duplicating, and prioritizing findings" },
   { key: "ai_analysis", label: "AI vulnerability analysis", detail: "Asking Gemini to explain and prioritize findings", optional: true },
   { key: "scoring", label: "Security score calculation", detail: "Weighing findings by severity into a 0–100 score" },
   { key: "report_ready", label: "Report generation", detail: "Preparing the dashboard and downloadable report" },
@@ -8,7 +10,7 @@ const BASE_STEPS = [
 // Backend stage order differs from the display order above (scoring happens
 // before the optional AI pass) — rank by backend progression so "done" state
 // is derived correctly regardless of display order.
-const STAGE_RANK = { static_analysis: 0, scoring: 1, ai_analysis: 2, report_ready: 3 };
+const STAGE_RANK = { repository_analysis: 0, static_analysis: 1, parallel_analysis: 2, aggregation: 3, scoring: 4, ai_analysis: 5, report_ready: 6 };
 
 export default function StageChecklist({ status, currentStage, autoExplain }) {
   const steps = autoExplain ? BASE_STEPS : BASE_STEPS.filter((s) => !s.optional);

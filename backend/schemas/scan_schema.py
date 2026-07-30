@@ -32,3 +32,17 @@ class ScanSummary(BaseModel):
     medium: int
     low: int
     info: int
+
+
+class RepositoryOverview(BaseModel):
+    languages: list[str]
+    frameworks: list[str]
+    entry_points: list[str]
+    config_files: list[str]
+    dependency_files: list[str]
+    project_structure: dict
+    total_files: int
+    lines_of_code: int
+    secret_count: int
+    dependency_count: int
+    configuration_count: int

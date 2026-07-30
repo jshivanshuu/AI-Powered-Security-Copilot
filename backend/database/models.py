@@ -3,7 +3,7 @@ import uuid
 from datetime import datetime
 
 from sqlalchemy import Boolean, DateTime, Enum, Float, ForeignKey, Integer, String, Text, UniqueConstraint
-from sqlalchemy.orm import Mapped, mapped_column, relationship
+from sqlalchemy.orm import Mapped, declared_attr, mapped_column, relationship
 
 from database.db import Base
 
@@ -25,7 +25,10 @@ class ScanStatus(str, enum.Enum):
 
 
 class ScanStage(str, enum.Enum):
+    REPOSITORY_ANALYSIS = "repository_analysis"
     STATIC_ANALYSIS = "static_analysis"
+    PARALLEL_ANALYSIS = "parallel_analysis"
+    AGGREGATION = "aggregation"
     SCORING = "scoring"
     AI_ANALYSIS = "ai_analysis"
     REPORT_READY = "report_ready"
@@ -81,6 +84,10 @@ class Scan(Base):
     vulnerabilities: Mapped[list["Vulnerability"]] = relationship(
         back_populates="scan", cascade="all, delete-orphan"
     )
+    repository_metadata: Mapped["RepositoryMetadata | None"] = relationship(back_populates="scan", cascade="all, delete-orphan", uselist=False)
+    secrets: Mapped[list["SecretFinding"]] = relationship(back_populates="scan", cascade="all, delete-orphan")
+    dependencies: Mapped[list["DependencyFinding"]] = relationship(back_populates="scan", cascade="all, delete-orphan")
+    configuration_issues: Mapped[list["ConfigurationFinding"]] = relationship(back_populates="scan", cascade="all, delete-orphan")
 
 
 class Vulnerability(Base):
@@ -99,6 +106,8 @@ class Vulnerability(Base):
     code_snippet: Mapped[str | None] = mapped_column(Text, nullable=True)
     description: Mapped[str | None] = mapped_column(Text, nullable=True)
     source: Mapped[str] = mapped_column(String(32), default="builtin")
+    risk_score: Mapped[float | None] = mapped_column(Float, nullable=True)
+    risk_factors: Mapped[str | None] = mapped_column(Text, nullable=True)
 
     ai_explanation: Mapped[str | None] = mapped_column(Text, nullable=True)
     ai_impact: Mapped[str | None] = mapped_column(Text, nullable=True)
@@ -110,6 +119,59 @@ class Vulnerability(Base):
     created_at: Mapped[datetime] = mapped_column(DateTime, default=datetime.utcnow)
 
     scan: Mapped["Scan"] = relationship(back_populates="vulnerabilities")
+
+
+class RepositoryMetadata(Base):
+    __tablename__ = "repository_metadata"
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=_uuid)
+    scan_id: Mapped[str] = mapped_column(String(36), ForeignKey("scans.id"), unique=True, nullable=False)
+    languages: Mapped[str] = mapped_column(Text, default="[]")
+    frameworks: Mapped[str] = mapped_column(Text, default="[]")
+    entry_points: Mapped[str] = mapped_column(Text, default="[]")
+    config_files: Mapped[str] = mapped_column(Text, default="[]")
+    dependency_files: Mapped[str] = mapped_column(Text, default="[]")
+    project_structure: Mapped[str] = mapped_column(Text, default="{}")
+    total_files: Mapped[int] = mapped_column(Integer, default=0)
+    lines_of_code: Mapped[int] = mapped_column(Integer, default=0)
+    scan: Mapped["Scan"] = relationship(back_populates="repository_metadata")
+
+
+class _SpecializedFinding:
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=_uuid)
+    @declared_attr
+    def scan_id(cls) -> Mapped[str]:
+        return mapped_column(String(36), ForeignKey("scans.id"), nullable=False)
+    @declared_attr
+    def finding_id(cls) -> Mapped[str | None]:
+        return mapped_column(String(36), ForeignKey("vulnerabilities.id"), nullable=True)
+    title: Mapped[str] = mapped_column(String(255), nullable=False)
+    severity: Mapped[Severity] = mapped_column(Enum(Severity), nullable=False)
+    file_path: Mapped[str] = mapped_column(String(1024), default="")
+    line_number: Mapped[int] = mapped_column(Integer, default=0)
+    details: Mapped[str] = mapped_column(Text, default="")
+    recommendation: Mapped[str | None] = mapped_column(Text, nullable=True)
+
+
+class SecretFinding(Base, _SpecializedFinding):
+    __tablename__ = "secret_findings"
+    secret_type: Mapped[str] = mapped_column(String(64), default="credential")
+    masked_value: Mapped[str] = mapped_column(String(128), default="")
+    scan: Mapped["Scan"] = relationship(back_populates="secrets")
+
+
+class DependencyFinding(Base, _SpecializedFinding):
+    __tablename__ = "dependency_findings"
+    package_name: Mapped[str] = mapped_column(String(255), default="")
+    installed_version: Mapped[str] = mapped_column(String(128), default="")
+    secure_version: Mapped[str | None] = mapped_column(String(128), nullable=True)
+    manifest_path: Mapped[str] = mapped_column(String(1024), default="")
+    scan: Mapped["Scan"] = relationship(back_populates="dependencies")
+
+
+class ConfigurationFinding(Base, _SpecializedFinding):
+    __tablename__ = "configuration_findings"
+    configuration_type: Mapped[str] = mapped_column(String(64), default="configuration")
+    scan: Mapped["Scan"] = relationship(back_populates="configuration_issues")
 
 
 class AIExplanationCache(Base):

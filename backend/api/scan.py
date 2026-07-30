@@ -1,4 +1,5 @@
 import json
+from concurrent.futures import ThreadPoolExecutor, as_completed
 from datetime import datetime
 from pathlib import Path
 
@@ -8,9 +9,10 @@ from sqlalchemy.orm import Session
 
 from app.config import get_settings
 from database.db import SessionLocal, get_db
-from database.models import Project, Scan, ScanStage, ScanStatus, Vulnerability
-from schemas.scan_schema import ScanCreate, ScanOut, ScanSummary
-from services import scanner_service, scoring_service
+from database.models import (ConfigurationFinding, DependencyFinding, Project, RepositoryMetadata,
+                             Scan, ScanStage, ScanStatus, SecretFinding, Vulnerability)
+from schemas.scan_schema import RepositoryOverview, ScanCreate, ScanOut, ScanSummary
+from services import repository_analysis_service, scanner_service, scoring_service, specialist_scanner_service
 from services.ai_service import AIServiceError, explain_vulnerability as ai_explain
 from utils.file_handler import list_source_files
 from utils.logger import get_logger
@@ -24,6 +26,10 @@ def _persist_findings(db, scan: Scan, findings: list[scanner_service.Finding]) -
     """Insert and commit one engine's findings immediately, rather than
     waiting for every engine to finish, so a poller sees results accumulate
     over the course of the scan instead of all-at-once at the very end."""
+    # Aggregator: normalize engine outputs, merge exact duplicates and assign durable IDs here.
+    unique = {}
+    for f in findings:
+        unique.setdefault((f.rule_id, f.file_path, f.line_number), f)
     vulnerabilities = [
         Vulnerability(
             scan_id=scan.id,
@@ -37,12 +43,35 @@ def _persist_findings(db, scan: Scan, findings: list[scanner_service.Finding]) -
             description=f.description,
             source=f.source,
         )
-        for f in findings
+        for f in unique.values()
     ]
     if vulnerabilities:
         db.add_all(vulnerabilities)
         db.commit()
+        for vuln in vulnerabilities:
+            score, factors = _prioritize(vuln)
+            vuln.risk_score, vuln.risk_factors = score, json.dumps(factors)
+            detail = dict(scan_id=scan.id, finding_id=vuln.id, title=vuln.title, severity=vuln.severity,
+                          file_path=vuln.file_path, line_number=vuln.line_number, details=vuln.description or "",
+                          recommendation=vuln.description)
+            if vuln.source == "secrets":
+                db.add(SecretFinding(**detail, secret_type="credential", masked_value="[REDACTED]"))
+            elif vuln.source == "dependencies":
+                db.add(DependencyFinding(**detail, package_name=vuln.title.replace("Unpinned dependency: ", ""), manifest_path=vuln.file_path))
+            elif vuln.source == "configuration":
+                db.add(ConfigurationFinding(**detail, configuration_type="application"))
+        db.commit()
     return vulnerabilities
+
+
+def _prioritize(vuln: Vulnerability):
+    base = {"critical": 90, "high": 70, "medium": 50, "low": 25, "info": 10}[vuln.severity.value]
+    factors = ["severity"]
+    if vuln.source == "secrets": base += 10; factors.append("credential exposure")
+    if vuln.source == "dependencies": base += 5; factors.append("third-party component")
+    if any(x in vuln.file_path.lower() for x in ("api", "route", "controller", "server")): base += 5; factors.append("internet-facing component")
+    if any(x in vuln.title.lower() for x in ("auth", "jwt", "password", "secret")): base += 5; factors.append("authentication relevance")
+    return min(base, 100), factors
 
 
 def _run_scan_job(scan_id: str, source_dir: str, auto_explain: bool) -> None:
@@ -53,22 +82,32 @@ def _run_scan_job(scan_id: str, source_dir: str, auto_explain: bool) -> None:
             return
 
         scan.status = ScanStatus.RUNNING
-        scan.current_stage = ScanStage.STATIC_ANALYSIS.value
+        scan.current_stage = ScanStage.REPOSITORY_ANALYSIS.value
         db.commit()
 
         source_path = Path(source_dir)
         try:
+            metadata = repository_analysis_service.analyze_repository(source_path)
+            db.add(RepositoryMetadata(scan_id=scan.id, **{k: repository_analysis_service.json_value(v) for k, v in metadata.items() if k not in {"total_files", "lines_of_code"}}, total_files=metadata["total_files"], lines_of_code=metadata["lines_of_code"]))
+            db.commit()
             files = list_source_files(source_path)
-            all_vulnerabilities: list[Vulnerability] = []
-            all_vulnerabilities += _persist_findings(
-                db, scan, scanner_service.run_builtin_scan(source_path, files)
-            )
-            all_vulnerabilities += _persist_findings(
-                db, scan, scanner_service.run_bandit_scan(source_path, files)
-            )
-            all_vulnerabilities += _persist_findings(
-                db, scan, scanner_service.run_semgrep_scan(source_path, files)
-            )
+            scan.current_stage = ScanStage.PARALLEL_ANALYSIS.value
+            db.commit()
+            engines = [
+                lambda: scanner_service.run_builtin_scan(source_path, files),
+                lambda: scanner_service.run_bandit_scan(source_path, files),
+                lambda: scanner_service.run_semgrep_scan(source_path, files),
+                lambda: specialist_scanner_service.scan_secrets(source_path, metadata),
+                lambda: specialist_scanner_service.scan_dependencies(source_path, metadata),
+                lambda: specialist_scanner_service.scan_configuration(source_path, metadata),
+            ]
+            raw_findings = []
+            with ThreadPoolExecutor(max_workers=6) as pool:
+                for future in as_completed([pool.submit(engine) for engine in engines]):
+                    raw_findings.extend(future.result())
+            scan.current_stage = ScanStage.AGGREGATION.value
+            db.commit()
+            all_vulnerabilities = _persist_findings(db, scan, raw_findings)
         except Exception as exc:  # noqa: BLE001 - surface any scan failure on the record
             logger.exception("Scan %s failed", scan_id)
             scan.status = ScanStatus.FAILED
@@ -163,6 +202,26 @@ def get_scan_summary(scan_id: str, db: Session = Depends(get_db)):
     return ScanSummary(**counts)
 
 
+@router.get("/scans/{scan_id}/overview", response_model=RepositoryOverview)
+def get_repository_overview(scan_id: str, db: Session = Depends(get_db)):
+    metadata = db.query(RepositoryMetadata).filter(RepositoryMetadata.scan_id == scan_id).first()
+    if not metadata:
+        raise HTTPException(status_code=404, detail="Repository analysis is not available yet")
+    return RepositoryOverview(languages=json.loads(metadata.languages), frameworks=json.loads(metadata.frameworks),
+        entry_points=json.loads(metadata.entry_points), config_files=json.loads(metadata.config_files), dependency_files=json.loads(metadata.dependency_files), project_structure=json.loads(metadata.project_structure), total_files=metadata.total_files, lines_of_code=metadata.lines_of_code,
+        secret_count=db.query(SecretFinding).filter(SecretFinding.scan_id == scan_id).count(), dependency_count=db.query(DependencyFinding).filter(DependencyFinding.scan_id == scan_id).count(), configuration_count=db.query(ConfigurationFinding).filter(ConfigurationFinding.scan_id == scan_id).count())
+
+
+@router.get("/scans/{scan_id}/specialized-findings/{kind}")
+def get_specialized_findings(scan_id: str, kind: str, db: Session = Depends(get_db)):
+    models = {"secrets": SecretFinding, "dependencies": DependencyFinding, "configuration": ConfigurationFinding}
+    model = models.get(kind)
+    if not model:
+        raise HTTPException(status_code=404, detail="Unknown assessment type")
+    rows = db.query(model).filter(model.scan_id == scan_id).order_by(model.severity.desc()).all()
+    return [{column.name: (getattr(row, column.name).value if hasattr(getattr(row, column.name), "value") else getattr(row, column.name)) for column in model.__table__.columns} for row in rows]
+
+
 @router.delete("/scans/{scan_id}", status_code=204)
 def delete_scan(scan_id: str, db: Session = Depends(get_db)):
     scan = db.query(Scan).filter(Scan.id == scan_id).first()
@@ -179,6 +238,18 @@ def download_scan_report(scan_id: str, db: Session = Depends(get_db)):
         raise HTTPException(status_code=404, detail="Scan not found")
 
     report_path = settings.REPORTS_DIR / f"{scan_id}.json"
+    metadata = db.query(RepositoryMetadata).filter(RepositoryMetadata.scan_id == scan_id).first()
+    repository = None
+    if metadata:
+        repository = {
+            "languages": json.loads(metadata.languages), "frameworks": json.loads(metadata.frameworks),
+            "entry_points": json.loads(metadata.entry_points), "config_files": json.loads(metadata.config_files),
+            "dependency_files": json.loads(metadata.dependency_files), "project_structure": json.loads(metadata.project_structure),
+            "total_files": metadata.total_files, "lines_of_code": metadata.lines_of_code,
+            "secret_count": db.query(SecretFinding).filter(SecretFinding.scan_id == scan_id).count(),
+            "dependency_count": db.query(DependencyFinding).filter(DependencyFinding.scan_id == scan_id).count(),
+            "configuration_count": db.query(ConfigurationFinding).filter(ConfigurationFinding.scan_id == scan_id).count(),
+        }
     report = {
         "scan_id": scan.id,
         "project_id": scan.project_id,
@@ -189,6 +260,7 @@ def download_scan_report(scan_id: str, db: Session = Depends(get_db)):
         "started_at": scan.started_at.isoformat(),
         "completed_at": scan.completed_at.isoformat() if scan.completed_at else None,
         "summary": scoring_service.summarize_counts(scan.vulnerabilities),
+        "repository": repository,
         "vulnerabilities": [
             {
                 "id": v.id,

@@ -30,6 +30,8 @@ export const uploadProjectSource = (id, file) => {
 export const listScans = (projectId) => unwrap(client.get(`/api/projects/${projectId}/scans`));
 export const getScan = (scanId) => unwrap(client.get(`/api/scans/${scanId}`));
 export const getScanSummary = (scanId) => unwrap(client.get(`/api/scans/${scanId}/summary`));
+export const getRepositoryOverview = (scanId) => unwrap(client.get(`/api/scans/${scanId}/overview`));
+export const getSpecializedFindings = (scanId, kind) => unwrap(client.get(`/api/scans/${scanId}/specialized-findings/${kind}`));
 export const triggerScan = (projectId, autoExplain = false) =>
   unwrap(client.post(`/api/projects/${projectId}/scan`, { auto_explain: autoExplain }));
 export const scanReportUrl = (scanId) => `${API_URL}/api/scans/${scanId}/report`;

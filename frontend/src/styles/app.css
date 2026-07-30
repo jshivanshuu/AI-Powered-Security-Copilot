@@ -226,6 +226,16 @@
   letter-spacing: 0.04em;
 }
 
+.overview-line {
+  font-size: 13px;
+  color: var(--text-secondary);
+  line-height: 1.55;
+  margin: 7px 0;
+  word-break: break-word;
+}
+
+.assessment-links { display: flex; flex-wrap: wrap; gap: 10px; margin: 0 0 16px; }
+
 /* Project / scan grid */
 
 .grid {

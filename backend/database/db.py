@@ -28,6 +28,8 @@ def init_db() -> None:
             for stmt in (
                 "ALTER TABLE scans ADD COLUMN auto_explain BOOLEAN DEFAULT 0",
                 "ALTER TABLE scans ADD COLUMN current_stage VARCHAR(32)",
+                "ALTER TABLE vulnerabilities ADD COLUMN risk_score FLOAT",
+                "ALTER TABLE vulnerabilities ADD COLUMN risk_factors TEXT",
             ):
                 try:
                     conn.exec_driver_sql(stmt)
