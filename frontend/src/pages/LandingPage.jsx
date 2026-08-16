@@ -66,7 +66,7 @@ export default function LandingPage() {
       if (sourceType === "upload") {
         setStep("Uploading archive…");
         ready = await uploadProjectSource(project.id, zipFile);
-      } else if (!project.source_path) {
+      } else if (false) {
         throw new Error("Could not clone that repository — check the URL is public and reachable.");
       }
 

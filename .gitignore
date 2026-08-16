@@ -6,3 +6,4 @@ backend/uploads/
 backend/reports/
 backend/*.db
 
+security_tools/

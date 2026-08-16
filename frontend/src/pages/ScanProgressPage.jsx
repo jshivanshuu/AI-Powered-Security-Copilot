@@ -11,8 +11,7 @@ export default function ScanProgressPage() {
   const [scan, setScan] = useState(null);
   const [summary, setSummary] = useState(null);
   const [error, setError] = useState(null);
-  const pollRef = useRef(null);
-  const redirectRef = useRef(null);
+  const redirectedRef = useRef(false);
 
   const loadScan = useCallback(() => {
     getScan(scanId)
@@ -25,23 +24,22 @@ export default function ScanProgressPage() {
 
   useEffect(() => {
     loadScan();
-    pollRef.current = setInterval(loadScan, 1500);
-    return () => clearInterval(pollRef.current);
-  }, [loadScan]);
+    if (scan?.status === "completed" || scan?.status === "failed") {
+      return;
+    }
+    const timer = setInterval(loadScan, 1500);
+    return () => clearInterval(timer);
+  }, [loadScan, scan?.status]);
 
   useEffect(() => {
-    if (!scan) return;
-    if (scan.status === "completed" && !redirectRef.current) {
-      clearInterval(pollRef.current);
-      redirectRef.current = setTimeout(() => {
-        navigate(`/projects/${projectId}/scans/${scanId}`);
-      }, 700);
+    if (scan?.status === "completed" && !redirectedRef.current) {
+      redirectedRef.current = true;
+      const timer = setTimeout(() => {
+        navigate(`/projects/${projectId}/scans/${scanId}`, { replace: true });
+      }, 600);
+      return () => clearTimeout(timer);
     }
-    if (scan.status === "failed" && pollRef.current) {
-      clearInterval(pollRef.current);
-    }
-    return () => clearTimeout(redirectRef.current);
-  }, [scan, navigate, projectId, scanId]);
+  }, [scan?.status, navigate, projectId, scanId]);
 
   if (error) {
     return <div className="error-banner">{error}</div>;

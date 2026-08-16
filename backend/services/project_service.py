@@ -4,7 +4,6 @@ from fastapi import UploadFile
 from sqlalchemy.orm import Session
 
 from database.models import Project, SourceType
-from services.github_service import GitCloneError, clone_repository
 from utils.file_handler import save_upload
 from utils.logger import get_logger
 
@@ -21,15 +20,6 @@ def create_project(db: Session, name: str, description: str | None, source_type:
     db.add(project)
     db.commit()
     db.refresh(project)
-
-    if source_type == SourceType.GITHUB and repo_url:
-        try:
-            source_path = clone_repository(project.id, repo_url)
-            project.source_path = str(source_path)
-            db.commit()
-            db.refresh(project)
-        except GitCloneError as exc:
-            logger.error("Failed to clone %s for project %s: %s", repo_url, project.id, exc)
 
     return project
 

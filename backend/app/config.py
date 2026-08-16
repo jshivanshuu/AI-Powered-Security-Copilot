@@ -20,6 +20,7 @@ class Settings(BaseSettings):
     GEMINI_MODEL: str = "gemini-2.5-flash"
 
     UPLOAD_DIR: Path = BASE_DIR / "uploads"
+    WORKSPACES_DIR: Path = BASE_DIR / "workspaces"
     REPORTS_DIR: Path = BASE_DIR / "reports"
     MAX_UPLOAD_SIZE_MB: int = 200
 
@@ -29,11 +30,17 @@ class Settings(BaseSettings):
     SCAN_MAX_FILE_SIZE_KB: int = 1024
     # None = auto-detect from os.cpu_count() at scan time.
     SEMGREP_JOBS: int | None = None
+    # Optional explicit path; when unset the bundled security-tools environment
+    # at <repo>/security_tools/semgrep_env is used before PATH/app venv lookup.
+    SEMGREP_EXECUTABLE: Path | None = None
+    # Diagnostic-only instrumentation for Semgrep process execution.
+    SEMGREP_DEBUG: bool = False
 
 
 @lru_cache
 def get_settings() -> Settings:
     settings = Settings()
     settings.UPLOAD_DIR.mkdir(parents=True, exist_ok=True)
+    settings.WORKSPACES_DIR.mkdir(parents=True, exist_ok=True)
     settings.REPORTS_DIR.mkdir(parents=True, exist_ok=True)
     return settings

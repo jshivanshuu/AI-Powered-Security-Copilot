@@ -24,6 +24,13 @@ class ScanStatus(str, enum.Enum):
     FAILED = "failed"
 
 
+class WorkspaceStatus(str, enum.Enum):
+    CREATED = "created"
+    ACTIVE = "active"
+    CLEANED = "cleaned"
+    FAILED = "failed"
+
+
 class ScanStage(str, enum.Enum):
     REPOSITORY_ANALYSIS = "repository_analysis"
     STATIC_ANALYSIS = "static_analysis"
@@ -88,6 +95,21 @@ class Scan(Base):
     secrets: Mapped[list["SecretFinding"]] = relationship(back_populates="scan", cascade="all, delete-orphan")
     dependencies: Mapped[list["DependencyFinding"]] = relationship(back_populates="scan", cascade="all, delete-orphan")
     configuration_issues: Mapped[list["ConfigurationFinding"]] = relationship(back_populates="scan", cascade="all, delete-orphan")
+    workspace: Mapped["Workspace | None"] = relationship(back_populates="scan", cascade="all, delete-orphan", uselist=False)
+
+
+class Workspace(Base):
+    __tablename__ = "workspaces"
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=_uuid)
+    scan_id: Mapped[str] = mapped_column(String(36), ForeignKey("scans.id"), unique=True, nullable=False)
+    project_id: Mapped[str] = mapped_column(String(36), ForeignKey("projects.id"), nullable=False, index=True)
+    path: Mapped[str] = mapped_column(String(1024), nullable=False)
+    status: Mapped[WorkspaceStatus] = mapped_column(Enum(WorkspaceStatus), default=WorkspaceStatus.CREATED, nullable=False)
+    created_at: Mapped[datetime] = mapped_column(DateTime, default=datetime.utcnow)
+    expires_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
+    cleaned_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
+    error_message: Mapped[str | None] = mapped_column(Text, nullable=True)
+    scan: Mapped["Scan"] = relationship(back_populates="workspace")
 
 
 class Vulnerability(Base):

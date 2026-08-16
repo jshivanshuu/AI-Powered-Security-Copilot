@@ -337,8 +337,19 @@ _SEMGREP_METADATA_SEVERITY = {
 
 
 def _semgrep_command() -> list[str] | None:
-    """Locate the semgrep executable: PATH first, then next to this venv's interpreter
-    (so it works even when the venv isn't activated, same approach as Bandit)."""
+    """Locate Semgrep from its isolated security-tools environment first."""
+    if settings.SEMGREP_EXECUTABLE:
+        configured = Path(settings.SEMGREP_EXECUTABLE)
+        if configured.exists():
+            return [str(configured)]
+        logger.warning("Configured SEMGREP_EXECUTABLE does not exist: %s", configured)
+
+    repo_root = Path(__file__).resolve().parents[2]
+    tools_executable = repo_root / "security_tools" / "semgrep_env" / ("Scripts/semgrep.exe" if os.name == "nt" else "bin/semgrep")
+    if tools_executable.exists():
+        return [str(tools_executable)]
+
+    # Compatibility fallbacks for deployments that have not provisioned tools yet.
     exe = shutil.which("semgrep")
     if exe:
         return [exe]
@@ -371,23 +382,34 @@ def _run_semgrep_scan(root_dir: Path, files: list[Path]) -> list[Finding]:
         logger.info("No Semgrep rules match the languages in this repo (%s) — skipping", languages or "none detected")
         return []
 
+    exclude_args = [f"--exclude={name}" for name in sorted(IGNORED_DIR_NAMES)]
+    semgrep_args = [
+        *command,
+        "--config",
+        str(rules_path),
+        "--json",
+        *([] if settings.SEMGREP_DEBUG else ["--quiet"]),
+        "--metrics=off",
+        "--jobs",
+        str(_semgrep_jobs()),
+        "--timeout",
+        "120",
+        "--no-git-ignore",
+        *exclude_args,
+        str(root_dir),
+    ]
+    if settings.SEMGREP_DEBUG:
+        try:
+            rules_preview = rules_path.read_text(encoding="utf-8")
+        except OSError as exc:
+            rules_preview = f"<could not read generated rules: {exc}>"
+        logger.info(
+            "Semgrep debug: backend_executable=%s terminal_PATH_executable=%s cwd=%s workspace=%s rules_file=%s rules_contents:\n%s\ncommand=%s",
+            command[0], shutil.which("semgrep"), Path.cwd(), root_dir, rules_path, rules_preview, subprocess.list2cmdline(semgrep_args),
+        )
     try:
-        exclude_args = [f"--exclude={name}" for name in sorted(IGNORED_DIR_NAMES)]
         result = subprocess.run(
-            [
-                *command,
-                "--config",
-                str(rules_path),
-                "--json",
-                "--quiet",
-                "--jobs",
-                str(_semgrep_jobs()),
-                "--timeout",
-                "120",
-                "--no-git-ignore",
-                *exclude_args,
-                str(root_dir),
-            ],
+            semgrep_args,
             capture_output=True,
             text=True,
             encoding="utf-8",
@@ -398,6 +420,12 @@ def _run_semgrep_scan(root_dir: Path, files: list[Path]) -> list[Finding]:
         return []
     finally:
         rules_path.unlink(missing_ok=True)
+
+    if settings.SEMGREP_DEBUG:
+        logger.info(
+            "Semgrep debug: return_code=%s stdout:\n%s\nstderr:\n%s",
+            result.returncode, result.stdout, result.stderr,
+        )
 
     if not result.stdout:
         logger.warning("Semgrep produced no output: %s", (result.stderr or "").strip()[:500])

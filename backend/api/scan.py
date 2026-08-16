@@ -13,6 +13,7 @@ from database.models import (ConfigurationFinding, DependencyFinding, Project, R
                              RepositoryKnowledge, Scan, ScanStage, ScanStatus, SecretFinding, Vulnerability)
 from schemas.scan_schema import RepositoryOverview, ScanCreate, ScanOut, ScanSummary
 from services import repository_analysis_service, repository_context_service, scanner_service, scoring_service, specialist_scanner_service
+from services import workspace_manager
 from services.ai_service import AIServiceError, explain_vulnerability as ai_explain
 from utils.file_handler import list_source_files
 from utils.logger import get_logger
@@ -74,19 +75,21 @@ def _prioritize(vuln: Vulnerability):
     return min(base, 100), factors
 
 
-def _run_scan_job(scan_id: str, source_dir: str, auto_explain: bool) -> None:
+def _run_scan_job(scan_id: str, project_id: str, auto_explain: bool) -> None:
     db = SessionLocal()
+    workspace = None
     try:
         scan = db.query(Scan).filter(Scan.id == scan_id).first()
-        if not scan:
+        project = db.query(Project).filter(Project.id == project_id).first()
+        if not scan or not project:
             return
 
         scan.status = ScanStatus.RUNNING
         scan.current_stage = ScanStage.REPOSITORY_ANALYSIS.value
         db.commit()
 
-        source_path = Path(source_dir)
         try:
+            workspace, source_path = workspace_manager.acquire(db, scan, project)
             metadata = repository_analysis_service.analyze_repository(source_path)
             db.add(RepositoryMetadata(scan_id=scan.id, **{k: repository_analysis_service.json_value(v) for k, v in metadata.items() if k not in {"total_files", "lines_of_code"}}, total_files=metadata["total_files"], lines_of_code=metadata["lines_of_code"]))
             db.commit()
@@ -110,45 +113,46 @@ def _run_scan_job(scan_id: str, source_dir: str, auto_explain: bool) -> None:
             db.commit()
             all_vulnerabilities = _persist_findings(db, scan, raw_findings)
             repository_context_service.enrich_with_findings(db, scan.id)
+
+            scan.current_stage = ScanStage.SCORING.value
+            db.commit()
+
+            score = scoring_service.compute_security_score(all_vulnerabilities)
+            scan.security_score = score
+            scan.risk_level = scoring_service.risk_level_for_score(score)
+            scan.files_scanned = len(files)
+            db.commit()
+
+            if auto_explain:
+                scan.current_stage = ScanStage.AI_ANALYSIS.value
+                db.commit()
+                db.refresh(scan)
+                for vuln in scan.vulnerabilities:
+                    try:
+                        result = ai_explain(db, vuln)
+                        vuln.ai_explanation = result["explanation"]
+                        vuln.ai_impact = result["impact"]
+                        vuln.ai_attack_scenario = result["attack_scenario"]
+                        vuln.ai_remediation_summary = result["remediation_summary"]
+                        vuln.ai_remediation_code = result["remediation_code"]
+                        vuln.ai_explained_at = datetime.utcnow()
+                        db.commit()
+                    except AIServiceError as exc:
+                        logger.warning("Auto-explain skipped for %s: %s", vuln.id, exc)
+
+            scan.current_stage = ScanStage.REPORT_READY.value
+            scan.status = ScanStatus.COMPLETED
+            scan.completed_at = datetime.utcnow()
+            db.commit()
         except Exception as exc:  # noqa: BLE001 - surface any scan failure on the record
             logger.exception("Scan %s failed", scan_id)
             scan.status = ScanStatus.FAILED
             scan.error_message = str(exc)
             scan.completed_at = datetime.utcnow()
             db.commit()
-            return
-
-        scan.current_stage = ScanStage.SCORING.value
-        db.commit()
-
-        score = scoring_service.compute_security_score(all_vulnerabilities)
-        scan.security_score = score
-        scan.risk_level = scoring_service.risk_level_for_score(score)
-        scan.files_scanned = len(files)
-        db.commit()
-
-        if auto_explain:
-            scan.current_stage = ScanStage.AI_ANALYSIS.value
-            db.commit()
-            db.refresh(scan)
-            for vuln in scan.vulnerabilities:
-                try:
-                    result = ai_explain(db, vuln)
-                    vuln.ai_explanation = result["explanation"]
-                    vuln.ai_impact = result["impact"]
-                    vuln.ai_attack_scenario = result["attack_scenario"]
-                    vuln.ai_remediation_summary = result["remediation_summary"]
-                    vuln.ai_remediation_code = result["remediation_code"]
-                    vuln.ai_explained_at = datetime.utcnow()
-                    db.commit()
-                except AIServiceError as exc:
-                    logger.warning("Auto-explain skipped for %s: %s", vuln.id, exc)
-
-        scan.current_stage = ScanStage.REPORT_READY.value
-        scan.status = ScanStatus.COMPLETED
-        scan.completed_at = datetime.utcnow()
-        db.commit()
     finally:
+        if workspace:
+            workspace_manager.cleanup(db, workspace)
         db.close()
 
 
@@ -162,7 +166,7 @@ def trigger_scan(
     project = db.query(Project).filter(Project.id == project_id).first()
     if not project:
         raise HTTPException(status_code=404, detail="Project not found")
-    if not project.source_path:
+    if project.source_type.value == "upload" and not project.source_path:
         raise HTTPException(
             status_code=400,
             detail="Project has no source code yet — upload a file or provide a repo_url first",
@@ -173,7 +177,7 @@ def trigger_scan(
     db.commit()
     db.refresh(scan)
 
-    background_tasks.add_task(_run_scan_job, scan.id, project.source_path, payload.auto_explain)
+    background_tasks.add_task(_run_scan_job, scan.id, project.id, payload.auto_explain)
     return scan
 
 
